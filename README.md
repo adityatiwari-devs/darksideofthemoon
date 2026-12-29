@@ -2,7 +2,7 @@
 
 A tiny, zero-dependency native macOS menu bar app written in **Swift + AVFoundation** that loops any custom **MP4 / MOV** video (up to 4K/8K HEVC & H.264) directly behind your desktop icons across all Spaces and monitors — using less than 1% CPU on Apple Silicon.
 
-> **Interactive Tutorial Page:** https://adityatiwari-codes.github.io/macos-live-video-wallpaper/
+> **Interactive Tutorial Page:** https://adityatiwari-devs.github.io/macos-live-video-wallpaper/
 
 ## Features
 
@@ -28,7 +28,7 @@ A tiny, zero-dependency native macOS menu bar app written in **Swift + AVFoundat
 Clone the repository and run the installer script:
 
 ```bash
-git clone https://github.com/adityatiwari-codes/macos-live-video-wallpaper.git
+git clone https://github.com/adityatiwari-devs/macos-live-video-wallpaper.git
 cd macos-live-video-wallpaper
 chmod +x build.sh install.sh
 ./install.sh
