@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Video Wallpaper for macOS — Setup & Tutorial</title>
+  <style>
+    :root {
+      --bg: #090b10;
+      --surface: #111520;
+      --surface-2: #171c2b;
+      --border: #252c40;
+      --text: #eef2ff;
+      --muted: #9aa5c4;
+      --accent: #60a5fa;
+      --accent-2: #a78bfa;
+      --green: #34d399;
+      --code-bg: #0c1018;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      background: radial-gradient(circle at 20% 0%, #151d33 0%, var(--bg) 45%);
+      color: var(--text);
+      line-height: 1.65;
+      min-height: 100vh;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 48px 24px 96px;
+    }
+
+    /* Hero */
+    .hero {
+      text-align: center;
+      padding: 36px 0 48px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      background: rgba(96, 165, 250, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(96, 165, 250, 0.3);
+      margin-bottom: 18px;
+    }
+
+    h1 {
+      font-size: clamp(2rem, 5vw, 3.1rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      background: linear-gradient(135deg, #ffffff 0%, #c7d2fe 55%, #93c5fd 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 16px;
+    }
+
+    .subtitle {
+      font-size: 1.1rem;
+      color: var(--muted);
+      max-width: 640px;
+      margin: 0 auto 28px;
+    }
+
+    .cta-row {
+      display: flex;
+      gap: 12px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 20px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+
+    .btn:hover { transform: translateY(-1px); text-decoration: none; }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #07090e;
+    }
+
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    /* Feature Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin: 40px 0;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+    }
+
+    .card h3 {
+      font-size: 1rem;
+      margin-bottom: 6px;
+      color: #fff;
+    }
+
+    .card p {
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    /* Sections */
+    section {
+      margin-top: 52px;
+    }
+
+    h2 {
+      font-size: 1.55rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: rgba(96, 165, 250, 0.15);
+      color: var(--accent);
+      font-size: 0.9rem;
+      font-weight: 700;
+      border: 1px solid rgba(96, 165, 250, 0.3);
+    }
+
+    p.desc {
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+
+    /* Code Blocks */
+    .code-wrap {
+      position: relative;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin: 12px 0 20px;
+      overflow: hidden;
+    }
+
+    pre {
+      padding: 16px 52px 16px 18px;
+      overflow-x: auto;
+      font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+      font-size: 0.87rem;
+      color: #e2e8f0;
+      line-height: 1.55;
+    }
+
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: var(--surface-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 4px 10px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color 0.15s, border-color 0.15s;
+    }
+
+    .copy-btn:hover { color: #fff; border-color: var(--accent); }
+    .copy-btn.copied { color: var(--green); border-color: var(--green); }
+
+    /* Menu Table */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      margin-top: 12px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.92rem;
+    }
+
+    th {
+      background: var(--surface-2);
+      color: #fff;
+      font-weight: 600;
+    }
+
+    tr:last-child td { border-bottom: none; }
+    td:first-child { font-weight: 600; color: #fff; white-space: nowrap; }
+    td { color: var(--muted); }
+
+    kbd {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 2px 6px;
+      font-family: "SF Mono", Menlo, monospace;
+      font-size: 0.8rem;
+      color: #fff;
+    }
+
+    .callout {
+      background: rgba(96, 165, 250, 0.08);
+      border: 1px solid rgba(96, 165, 250, 0.28);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin: 16px 0;
+      font-size: 0.92rem;
+      color: #dbeafe;
+    }
+
+    footer {
+      margin-top: 72px;
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="hero">
+      <span class="badge">Native macOS · Swift + AVFoundation · Zero Dependencies</span>
+      <h1>Live Video Wallpaper for macOS</h1>
+      <p class="subtitle">
+        Loop any custom 4K MP4 or MOV video seamlessly behind your desktop icons across all Spaces and displays — under 1% CPU on Apple Silicon.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="#install">Get Started</a>
+        <a class="btn btn-secondary" href="https://github.com/adityatiwari-codes/macos-live-video-wallpaper" target="_blank" rel="noopener">View on GitHub</a>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Hardware-Accelerated 4K</h3>
+        <p>Uses Apple's native AVFoundation pipeline to decode H.264 &amp; HEVC in hardware with negligible battery impact.</p>
+      </div>
+      <div class="card">
+        <h3>All Spaces &amp; Monitors</h3>
+        <p>Automatically spans connected displays and stays pinned behind your desktop icons across Mission Control.</p>
+      </div>
+      <div class="card">
+        <h3>Sleep &amp; Wake Aware</h3>
+        <p>Pauses playback cleanly when your screen sleeps and resumes seamlessly the moment you wake your Mac.</p>
+      </div>
+    </div>
+
+    <section id="install">
+      <h2><span class="step-num">1</span> Install in 10 Seconds</h2>
+      <p class="desc">
+        Make sure you have Apple's Command Line Tools installed (<code>xcode-select --install</code>), then open <strong>Terminal</strong> and run:
+      </p>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        <pre><code>git clone https://github.com/adityatiwari-codes/macos-live-video-wallpaper.git
+cd macos-live-video-wallpaper
+chmod +x build.sh install.sh
+./install.sh</code></pre>
+      </div>
+      <p class="desc">
+        The installer compiles <code>LiveVideoWallpaper.app</code>, moves it to <code>/Applications</code>, and launches it immediately. On first launch, a file picker opens so you can choose any <code>.mp4</code> or <code>.mov</code> video.
+      </p>
+    </section>
+
+    <section id="controls">
+      <h2><span class="step-num">2</span> Menu Bar Controls</h2>
+      <p class="desc">
+        The app runs quietly in your top-right macOS menu bar (<strong>▶︎</strong> icon) without cluttering your Dock.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Menu Option</th>
+            <th>Shortcut</th>
+            <th>What it does</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Choose Video File…</td>
+            <td><kbd>⌘O</kbd></td>
+            <td>Select any local MP4 or MOV video. Your selection is remembered automatically.</td>
+          </tr>
+          <tr>
+            <td>Pause / Resume Wallpaper</td>
+            <td><kbd>⌘P</kbd></td>
+            <td>Freeze or resume the live video playback at any time.</td>
+          </tr>
+          <tr>
+            <td>Unmute / Mute Video Audio</td>
+            <td><kbd>⌘M</kbd></td>
+            <td>Muted by default so videos stay silent; click once to hear audio.</td>
+          </tr>
+          <tr>
+            <td>Launch at Login</td>
+            <td>—</td>
+            <td>Starts your live wallpaper automatically whenever you log in to macOS.</td>
+          </tr>
+          <tr>
+            <td>Quit Live Wallpaper</td>
+            <td><kbd>⌘Q</kbd></td>
+            <td>Stops the app and instantly returns to your static macOS wallpaper.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="cli">
+      <h2><span class="step-num">3</span> Launch via Terminal (Optional)</h2>
+      <p class="desc">
+        You can also switch wallpapers directly from the command line or a script using <code>--video</code>:
+      </p>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        <pre><code>open -a /Applications/LiveVideoWallpaper.app --args --video "/path/to/your-video.mp4"</code></pre>
+      </div>
+    </section>
+
+    <section id="tips">
+      <h2><span class="step-num">4</span> 4K Video &amp; Clean Desktop Tips</h2>
+
+      <div class="callout">
+        <strong>Black screen on a downloaded 4K video?</strong> Many 4K web videos use the <strong>VP9</strong> codec inside an MP4 container, which macOS AVFoundation doesn't decode natively. Convert it to Apple hardware-accelerated <strong>4K HEVC</strong> in seconds:
+      </div>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        <pre><code>brew install ffmpeg
+ffmpeg -i input.mp4 -c:v hevc_videotoolbox -q:v 72 -tag:v hvc1 -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart output_4k_hevc.mp4</code></pre>
+      </div>
+
+      <p class="desc">
+        <strong>Want a spotless desktop?</strong> Hide desktop icons without deleting or moving a single file:
+      </p>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        <pre><code># Hide desktop icons
+defaults write com.apple.finder CreateDesktop -bool false && killall Finder
+
+# Bring desktop icons back anytime
+defaults write com.apple.finder CreateDesktop -bool true && killall Finder</code></pre>
+      </div>
+    </section>
+
+    <section id="uninstall">
+      <h2><span class="step-num">5</span> Uninstall</h2>
+      <p class="desc">
+        Uncheck <strong>Launch at Login</strong> and click <strong>Quit Live Wallpaper</strong> in the menu bar, then delete the app:
+      </p>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        <pre><code>rm -rf /Applications/LiveVideoWallpaper.app</code></pre>
+      </div>
+    </section>
+
+    <footer>
+      Built with Swift &amp; AVFoundation · Open Source under the MIT License ·
+      <a href="https://github.com/adityatiwari-codes/macos-live-video-wallpaper" target="_blank" rel="noopener">GitHub Repository</a>
+    </footer>
+  </div>
+
+  <script>
+    function copyCode(btn) {
+      const text = btn.nextElementSibling.innerText;
+      navigator.clipboard.writeText(text).then(() => {
+        btn.textContent = "Copied!";
+        btn.classList.add("copied");
+        setTimeout(() => {
+          btn.textContent = "Copy";
+          btn.classList.remove("copied");
+        }, 1600);
+      });
+    }
+  </script>
+</body>
+</html>
