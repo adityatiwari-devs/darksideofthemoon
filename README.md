@@ -6,7 +6,8 @@ A tiny, zero-dependency native macOS menu bar app written in **Swift + AVFoundat
 
 ## Features
 
-- **Custom Video Wallpaper** — pick any local `.mp4` or `.mov` file and loop it seamlessly with `AVPlayerLooper`.
+- **Custom Video Wallpaper (Any Format)** — pick any local `.mp4`, `.mov`, `.mkv`, or `.webm` file and loop it seamlessly with `AVPlayerLooper`.
+- **Automatic VP9 / AV1 / Opus Conversion** — if you pick a YouTube 4K VP9/AV1 or MKV/WebM video that macOS doesn't decode natively, the app automatically converts and caches a hardware-accelerated 4K HEVC copy in the background (when `ffmpeg` is installed via Homebrew).
 - **Hardware-Accelerated 4K Playback** — uses Apple's native `AVFoundation` video decoder (~0.5% CPU, ~0.5% RAM on Apple Silicon).
 - **Multi-Monitor & All Spaces** — stays pinned directly behind your desktop icons across Mission Control, Spaces, and display changes.
 - **Sleep / Wake Aware** — automatically pauses playback when your Mac or display sleeps and resumes cleanly on wake.
