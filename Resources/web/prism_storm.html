@@ -189,15 +189,35 @@ const heightTex = new T.CanvasTexture(heightCanvas);
 sharpTex.minFilter = T.LinearFilter; sharpTex.magFilter = T.LinearFilter;
 heightTex.minFilter = T.LinearFilter; heightTex.magFilter = T.LinearFilter;
 
-// Dedicated 3D scene + RenderTarget projecting the revolving curved lyric glass ribbon through the live camera!
+// Dedicated 3D scene + depth-enabled RenderTarget projecting the revolving curved lyric glass ribbon!
+// Uses exact pyramid depth volume so lyrics genuinely pass IN FRONT OF and BEHIND the glass pyramid!
 const lyricScene = new T.Scene();
 let lyricMaskRT = new T.WebGLRenderTarget(1280, 800, {
   minFilter: T.LinearFilter,
   magFilter: T.LinearFilter,
   format: T.RGBAFormat,
-  depthBuffer: false,
+  depthBuffer: true,
   stencilBuffer: false
 });
+
+// Exact pyramid depth proxy (matches C[0..3] & A verbatim; writes depth ONLY so lyrics can pass behind the glass!)
+const pyrVerts = [];
+for (let k = 0; k < 4; k++) {
+  const c0 = C[k], c1 = C[(k + 1) % 4];
+  pyrVerts.push(c0.x, c0.y, c0.z, c1.x, c1.y, c1.z, A.x, A.y, A.z);
+}
+pyrVerts.push(C[0].x, C[0].y, C[0].z, C[1].x, C[1].y, C[1].z, C[2].x, C[2].y, C[2].z);
+pyrVerts.push(C[0].x, C[0].y, C[0].z, C[2].x, C[2].y, C[2].z, C[3].x, C[3].y, C[3].z);
+const pyrDepthGeo = new T.BufferGeometry();
+pyrDepthGeo.setAttribute('position', new T.Float32BufferAttribute(pyrVerts, 3));
+const pyrDepthMesh = new T.Mesh(pyrDepthGeo, new T.MeshBasicMaterial({
+  colorWrite: false,
+  depthWrite: true,
+  depthTest: true,
+  side: T.DoubleSide
+}));
+pyrDepthMesh.renderOrder = 1;
+lyricScene.add(pyrDepthMesh);
 
 // Gently curved 3D glass ribbon that wraps & revolves organically around the pyramid
 const ribbonGeo = new T.PlaneGeometry(5.8, 2.1, 24, 2);
@@ -210,35 +230,47 @@ const ribbonGeo = new T.PlaneGeometry(5.8, 2.1, 24, 2);
   }
   pos.needsUpdate = true;
 }
-const lyricRibbonMat = new T.ShaderMaterial({
-  uniforms: {
-    tSharp:  { value: sharpTex },
-    tHeight: { value: heightTex }
-  },
-  vertexShader: `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: `
-    uniform sampler2D tSharp;
-    uniform sampler2D tHeight;
-    varying vec2 vUv;
-    void main() {
-      float s = texture2D(tSharp, vUv).a;
-      float h = texture2D(tHeight, vUv).a;
-      gl_FragColor = vec4(s, h, 0.0, 1.0);
-    }
-  `,
-  transparent: false,
-  depthTest: false,
-  depthWrite: false,
-  side: T.DoubleSide
-});
-const lyricMesh = new T.Mesh(ribbonGeo, lyricRibbonMat);
+function makeLyricRibbonMat(behindFlag, depthFunc) {
+  return new T.ShaderMaterial({
+    uniforms: {
+      tSharp:  { value: sharpTex },
+      tHeight: { value: heightTex },
+      uBehind: { value: behindFlag }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D tSharp;
+      uniform sampler2D tHeight;
+      uniform float uBehind;
+      varying vec2 vUv;
+      void main() {
+        float s = texture2D(tSharp, vUv).a;
+        float h = texture2D(tHeight, vUv).a;
+        gl_FragColor = vec4(s, h, uBehind, 1.0);
+      }
+    `,
+    transparent: false,
+    depthTest: true,
+    depthWrite: false,
+    depthFunc: depthFunc,
+    side: T.DoubleSide
+  });
+}
+// Pass 2: lyric pixels IN FRONT of the pyramid (B = 0.0)
+const lyricMesh = new T.Mesh(ribbonGeo, makeLyricRibbonMat(0.0, T.LessEqualDepth));
+lyricMesh.renderOrder = 2;
 lyricScene.add(lyricMesh);
+
+// Pass 3: lyric pixels BEHIND the glass pyramid (B = 1.0 — viewed through the dark prism glass!)
+const lyricBehindMesh = new T.Mesh(ribbonGeo, makeLyricRibbonMat(1.0, T.GreaterDepth));
+lyricBehindMesh.renderOrder = 3;
+lyricScene.add(lyricBehindMesh);
 
 let safeInsets = { top: 44, bottom: 112, left: 24, right: 24 };
 let lyricState = {
@@ -295,14 +327,16 @@ function updateLyricOrbit(nowMs, dt) {
 
   lyricMesh.position.set(px, py, pz);
 
-  // Smoothly swing the camera ("video") to FOLLOW the revolving lyrics around the pyramid!
+  // Smoothly swing the camera ("video") in a parallax follow orbit around the pyramid so the lyrics
+  // visibly sweep BOTH in front of AND right behind the dark glass pyramid!
   if (!intro) {
-    // Camera trails slightly behind/beside the lyric's azimuth so both the pyramid AND lyrics stay framed cinematically
-    const targetCamAz = az - 0.16 * lyricState.orbitDir;
-    const targetCamY = 1.55 + (py - 2.0) * 0.48 + 0.22 * Math.sin(t * 0.55);
-    const targetCamDist = (12.4 + 1.4 * Math.cos(az * 0.9)) * far;
+    // Camera orbits at ~42% of the lyric's angular speed with a smooth sinusoidal weave so the lyrics
+    // continuously lap around the front AND behind the pyramid while the camera follows the action!
+    const targetCamAz = az * 0.42 + Math.sin(az * 0.5) * 0.35;
+    const targetCamY = 1.60 + (py - 2.0) * 0.38 + 0.20 * Math.sin(t * 0.55);
+    const targetCamDist = (12.4 + 1.3 * Math.cos(az * 0.85)) * far;
 
-    const followLerp = Math.min(1.0, dt * 1.85);
+    const followLerp = Math.min(1.0, dt * 1.65);
     camFollowAz += (targetCamAz - camFollowAz) * followLerp;
     camFollowY  += (targetCamY  - camFollowY)  * followLerp;
     camFollowDist += (targetCamDist - camFollowDist) * followLerp;
@@ -313,9 +347,9 @@ function updateLyricOrbit(nowMs, dt) {
       Math.cos(camFollowAz) * camFollowDist
     );
 
-    // Blend camera focus between the pyramid core and the orbiting lyrics so the camera tracks them smoothly
-    _desiredLook.set(px * 0.28, 1.50 + (py - 1.50) * 0.34, pz * 0.28);
-    _camLookTarget.lerp(_desiredLook, Math.min(1.0, dt * 2.4));
+    // Blend camera gaze between the pyramid core and the orbiting lyrics
+    _desiredLook.set(px * 0.22, 1.55 + (py - 1.55) * 0.26, pz * 0.22);
+    _camLookTarget.lerp(_desiredLook, Math.min(1.0, dt * 2.2));
     cam.lookAt(_camLookTarget);
   }
 
@@ -325,6 +359,12 @@ function updateLyricOrbit(nowMs, dt) {
   lyricMesh.rotateX(Math.sin(t * 0.75) * 0.10);
   lyricMesh.rotateZ(Math.sin(az * 1.5) * 0.085 + lyricState.orbitTilt * 0.45);
   lyricMesh.updateMatrixWorld(true);
+
+  // Sync the behind-the-pyramid pass mesh to the exact same 3D transform
+  lyricBehindMesh.position.copy(lyricMesh.position);
+  lyricBehindMesh.quaternion.copy(lyricMesh.quaternion);
+  lyricBehindMesh.scale.copy(lyricMesh.scale);
+  lyricBehindMesh.updateMatrixWorld(true);
 
   // Project 3D bounding corners into screen UV [0..1] for fast shader culling & droplet tracking
   let minU = 1, maxU = 0, minV = 1, maxV = 0;
@@ -670,9 +710,10 @@ const LiquidGlassShader = {
 
       // ---- 2. Sample Projected 3D Text Mask through Droplet Lens ----
       vec2 textUv = clamp(vUv + dropRefract * 0.28, 0.0, 1.0);
-      vec2 maskRG = texture2D(tMask, textUv).rg;
-      float maskSharp  = maskRG.r;
-      float maskHeight = maskRG.g;
+      vec3 maskRGB = texture2D(tMask, textUv).rgb;
+      float maskSharp   = maskRGB.r;
+      float maskHeight  = maskRGB.g;
+      float behindPrism = maskRGB.b; // 1.0 when physically behind the dark glass pyramid!
 
       // ---- 3. Derive Two-Scale 3D Liquid Glass Surface Normals from Height-Field ----
       vec2 stepFine = texel * 2.2;
@@ -743,14 +784,19 @@ const LiquidGlassShader = {
 
       glassBody *= (1.0 - dropDark * 0.26);
 
-      // Composite: transparent glass letters blend smoothly so background & rainbow shine right through!
-      vec3 bgWithDrops = mix(sceneCol.rgb, refractedScene * (1.0 - dropDark * 0.20), dropMask * 0.90);
-      vec3 outCol = bgWithDrops + softGlow;
-      outCol = mix(outCol, glassBody, clamp(maskSharp * (0.82 + 0.14 * fresnel + 0.08 * prismEnergy), 0.0, 0.96));
+      // When lyrics pass BEHIND the dark glass pyramid, attenuate & let bright prism edges/beams stay in front!
+      float sceneLuma = dot(sceneCol.rgb, vec3(0.299, 0.587, 0.114));
+      float frontEdgeBlock = behindPrism * smoothstep(0.28, 0.75, sceneLuma);
+      float glassVis = mix(1.0, 0.44, behindPrism) * (1.0 - frontEdgeBlock * 0.85);
+
+      // Composite: transparent glass letters blend smoothly in front of or seen through the dark glass pyramid!
+      vec3 bgWithDrops = mix(sceneCol.rgb, refractedScene * (1.0 - dropDark * 0.20), dropMask * 0.90 * glassVis);
+      vec3 outCol = bgWithDrops + softGlow * glassVis;
+      outCol = mix(outCol, glassBody, clamp(maskSharp * (0.82 + 0.14 * fresnel + 0.08 * prismEnergy) * glassVis, 0.0, 0.96));
 
       // Crystal-clear water droplet specular glints & prism-tinted rims
       vec3 dropGlowCol = mix(vec3(0.92, 0.97, 1.0), prismColor * 1.2 + vec3(0.35), prismEnergy * 0.70);
-      outCol += dropGlowCol * (dropSpec * (0.95 + uFlash * 0.95) + dropRim * (0.38 + uFlash * 0.80));
+      outCol += dropGlowCol * (dropSpec * (0.95 + uFlash * 0.95) + dropRim * (0.38 + uFlash * 0.80)) * glassVis;
 
       gl_FragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
     }
@@ -993,11 +1039,14 @@ function renderFrame(now) {
     const pop = 1.0 + shakeKickZ * 0.095;
     lyricMesh.scale.set(pop, pop, pop);
     lyricMesh.updateMatrixWorld(true);
+    lyricBehindMesh.scale.set(pop, pop, pop);
+    lyricBehindMesh.updateMatrixWorld(true);
 
     shakeTrauma = Math.max(0.0, shakeTrauma - dt * 3.2);
     shakeKickZ  = Math.max(0.0, shakeKickZ  - dt * 4.8);
   } else {
     lyricMesh.scale.set(1, 1, 1);
+    lyricBehindMesh.scale.set(1, 1, 1);
   }
 
   // Project 3D curved lyric ribbon into lyricMaskRT (after camera follow & shake so lyrics shake in sync with 3D space!)
