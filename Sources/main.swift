@@ -127,17 +127,17 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
         let bassRMS = sqrt(bassSumSq / Float(count))
         avgEnergy = avgEnergy * 0.96 + bassRMS * 0.04
 
-        // Ignore soft/quiet passages completely; only fire on genuine high-energy bass drops
+        // Ignore soft/quiet passages; fire proportionally on punchy kicks & heavy sub-bass thuds
         let now = CACurrentMediaTime()
-        let dropThreshold = max(avgEnergy * 1.72, 0.042)
-        if bassRMS > dropThreshold && (now - lastBeatTime) > 0.26 {
+        let dropThreshold = max(avgEnergy * 1.56, 0.036)
+        if bassRMS > dropThreshold && (now - lastBeatTime) > 0.20 {
             lastBeatTime = now
             // Scale intensity dynamically by BOTH absolute bass loudness and spike over average
             let spikeRatio = (bassRMS - avgEnergy) / max(avgEnergy, 0.015)
-            let loudnessScale = min(max((bassRMS - 0.035) / 0.14, 0.0), 1.0)
-            let raw = min(max(spikeRatio * 0.45 * loudnessScale, 0.0), 1.0)
-            // Quadratic curve: light kicks are barely a whisper, massive drops hit hard
-            let intensity = CGFloat(raw * raw)
+            let loudnessScale = min(max((bassRMS - 0.030) / 0.13, 0.0), 1.0)
+            let raw = min(max(spikeRatio * 0.52 * loudnessScale, 0.0), 1.0)
+            // Power curve: gentle kicks are subtle, heavy bass thuds & drops hit with full weight
+            let intensity = CGFloat(pow(raw, 1.65))
             if intensity >= 0.08 {
                 DispatchQueue.main.async { [weak self] in
                     self?.onBeatDrop?(intensity)
@@ -1225,8 +1225,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 for p in self.prismViews {
                     p.pulseBeams(intensity: isFast ? 0.90 : 0.25)
                 }
-                if isFast && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio && !self.useStormWebMode {
-                    self.triggerBeatShake(intensity: 0.70)
+                if isFast && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
+                    self.triggerBeatShake(intensity: self.useStormWebMode ? 0.52 : 0.70)
                 }
             }
         }
@@ -1306,6 +1306,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             p.pulseBeams(intensity: intensity)
         }
         if beatShakeEnabled {
+            for sv in stormViews {
+                sv.triggerBeatShake(intensity: intensity)
+            }
             for root in rootViews {
                 root.shakeOnBeat(intensity: intensity)
             }
