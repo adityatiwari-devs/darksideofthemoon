@@ -117,16 +117,23 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
         guard count > 0 else { return }
 
         let bassRMS = sqrt(bassSumSq / Float(count))
-        avgEnergy = avgEnergy * 0.94 + bassRMS * 0.06
+        avgEnergy = avgEnergy * 0.96 + bassRMS * 0.04
 
+        // Ignore soft/quiet passages completely; only fire on genuine high-energy bass drops
         let now = CACurrentMediaTime()
-        let threshold = max(avgEnergy * 1.42, 0.014)
-        if bassRMS > threshold && (now - lastBeatTime) > 0.22 {
+        let dropThreshold = max(avgEnergy * 1.72, 0.042)
+        if bassRMS > dropThreshold && (now - lastBeatTime) > 0.26 {
             lastBeatTime = now
-            let ratio = min(max((bassRMS - avgEnergy) / max(avgEnergy, 0.01), 0.40), 2.0)
-            let intensity = CGFloat(min(max(ratio * 0.68, 0.40), 1.0))
-            DispatchQueue.main.async { [weak self] in
-                self?.onBeatDrop?(intensity)
+            // Scale intensity dynamically by BOTH absolute bass loudness and spike over average
+            let spikeRatio = (bassRMS - avgEnergy) / max(avgEnergy, 0.015)
+            let loudnessScale = min(max((bassRMS - 0.035) / 0.14, 0.0), 1.0)
+            let raw = min(max(spikeRatio * 0.45 * loudnessScale, 0.0), 1.0)
+            // Quadratic curve: light kicks are barely a whisper, massive drops hit hard
+            let intensity = CGFloat(raw * raw)
+            if intensity >= 0.08 {
+                DispatchQueue.main.async { [weak self] in
+                    self?.onBeatDrop?(intensity)
+                }
             }
         }
     }
@@ -764,29 +771,29 @@ final class ShakeableDesktopView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Punchy damped micro-shake + subtle bass zoom thump synced to music beats
+    /// Dynamic camera shake strictly proportional to drop intensity (whisper on soft kicks, punchy on heavy drops)
     func shakeOnBeat(intensity: CGFloat) {
-        guard let l = layer else { return }
+        guard let l = layer, intensity >= 0.08 else { return }
 
-        let amp = 5.0 + intensity * 9.0
+        let amp = 1.5 + intensity * 12.5
         let dirX: CGFloat = Bool.random() ? 1 : -1
         let dirY: CGFloat = Bool.random() ? 1 : -1
 
         let shakeX = CAKeyframeAnimation(keyPath: "transform.translation.x")
-        shakeX.values = [0, dirX * amp, -dirX * amp * 0.65, dirX * amp * 0.35, -dirX * amp * 0.14, 0]
+        shakeX.values = [0, dirX * amp, -dirX * amp * 0.60, dirX * amp * 0.30, -dirX * amp * 0.10, 0]
         shakeX.keyTimes = [0.0, 0.16, 0.36, 0.58, 0.80, 1.0]
 
         let shakeY = CAKeyframeAnimation(keyPath: "transform.translation.y")
-        shakeY.values = [0, dirY * amp * 0.75, -dirY * amp * 0.5, dirY * amp * 0.25, 0]
+        shakeY.values = [0, dirY * amp * 0.70, -dirY * amp * 0.45, dirY * amp * 0.20, 0]
         shakeY.keyTimes = [0.0, 0.20, 0.45, 0.72, 1.0]
 
         let zoom = CAKeyframeAnimation(keyPath: "transform.scale")
-        zoom.values = [1.0, 1.0 + 0.014 * intensity, 1.0]
+        zoom.values = [1.0, 1.0 + 0.016 * intensity, 1.0]
         zoom.keyTimes = [0.0, 0.22, 1.0]
 
         let group = CAAnimationGroup()
         group.animations = [shakeX, shakeY, zoom]
-        group.duration = 0.26 + Double(intensity) * 0.06
+        group.duration = 0.22 + Double(intensity) * 0.08
         group.timingFunction = CAMediaTimingFunction(name: .easeOut)
 
         l.add(group, forKey: "beatScreenShake")
@@ -943,7 +950,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let lyricsEngine = MusicLyricsEngine()
     private let beatDetector = AudioBeatDetector()
-    private var fallbackBeatTimer: Timer?
 
     private var sourceVideoURL: URL?
     private var playableVideoURL: URL?
@@ -1003,24 +1009,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             beatDetector.start()
         }
 
-        // Smooth rhythmic pulse fallback when music is playing if Screen & System Audio permission isn't granted yet
-        fallbackBeatTimer = Timer.scheduledTimer(withTimeInterval: 0.52, repeats: true) { [weak self] _ in
-            guard let self = self,
-                  self.beatShakeEnabled,
-                  !self.isPaused,
-                  !self.beatDetector.hasLiveAudio,
-                  self.lyricsEngine.isPlayingMusic else { return }
-            let intensity: CGFloat = self.lyricsEngine.currentTrackIsFast ? 0.65 : 0.30
-            self.triggerBeatShake(intensity: intensity)
-        }
-
         lyricsEngine.onUpdate = { [weak self] curr, trackInfo, visible, lineChanged, isFast in
             guard let self = self else { return }
             for view in self.lyricsViews {
                 view.update(current: curr, trackInfo: trackInfo, visible: visible && self.lyricsEnabled, isFast: isFast)
             }
-            if lineChanged && visible && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
-                self.triggerBeatShake(intensity: isFast ? 0.85 : 0.42)
+            // Without live audio permission, NEVER shake on slow/soft songs; only punch on fast hype lyric drops
+            if lineChanged && visible && isFast && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
+                self.triggerBeatShake(intensity: 0.70)
             }
         }
         lyricsEngine.setEnabled(lyricsEnabled)
@@ -1361,7 +1357,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func quitApp() {
-        fallbackBeatTimer?.invalidate()
         beatDetector.stop()
         lyricsEngine.stop()
         NSApp.terminate(nil)
