@@ -11,13 +11,15 @@ A tiny, zero-dependency native macOS menu bar app written in **Swift + AVFoundat
 - **Hardware-Accelerated 4K Playback** — uses Apple's native `AVFoundation` video decoder (~0.5% CPU, ~0.5% RAM on Apple Silicon).
 - **Multi-Monitor & All Spaces** — stays pinned directly behind your desktop icons across Mission Control, Spaces, and display changes.
 - **Sleep / Wake Aware** — automatically pauses playback when your Mac or display sleeps and resumes cleanly on wake.
-- **Beat-Drop Shockwave Ripples** — listens to live system audio bass energy via `ScreenCaptureKit` (no cursor ripples!) and fires glowing neon shockwave ripples across your desktop on every beat drop.
-- **Dynamic Floating Neon Lyrics (Spotify & Apple Music)** — reads live playback from Spotify or Apple Music, fetches synced lyrics from LRCLIB, and floats dual-layer glowing neon lyrics dynamically across the screen with kinetic drift and beat-reactive pulse (4 neon themes: Cyan Electric, Magenta Pulse, Warm Gold, Pure White).
+- **Beat-Drop Screen Shake** — listens to live system audio bass energy via `ScreenCaptureKit` and applies a subtle, damped camera shake to the whole wallpaper (with 3% overscan so borders never show!) right on beat drops.
+- **Adaptive Neon Lyrics (Spotify & Apple Music)** — reads live playback from Spotify or Apple Music, fetches synced lyrics from LRCLIB, and adapts automatically to song pace:
+  - **Fast / high-energy lyrics:** procedural branched **neon lightning strikes** flash in as lyrics snap onto screen.
+  - **Slow / chill songs:** ultra-soft, dreamy ethereal fade-in & gentle floating drift.
 - **Clean Menu Bar Controls** — no Dock icon (`LSUIElement`), controlled from a single icon in your top-right menu bar:
   - Choose Video File… (`⌘O`)
   - Pause / Resume Wallpaper (`⌘P`)
   - Mute / Unmute Video Audio (`⌘M`, muted by default)
-  - Beat-Drop Ripples (`⌘R`)
+  - Beat-Drop Screen Shake (`⌘R`)
   - Dynamic Neon Lyrics (`⌘L`)
   - Neon Color theme selector
   - Launch at Login toggle
