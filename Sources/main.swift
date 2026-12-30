@@ -16,19 +16,19 @@ enum NeonTheme: String, CaseIterable {
 
     var primaryColor: NSColor {
         switch self {
-        case .cyan:    return NSColor(calibratedRed: 0.30, green: 0.96, blue: 1.00, alpha: 1.0)
-        case .magenta: return NSColor(calibratedRed: 1.00, green: 0.28, blue: 0.88, alpha: 1.0)
-        case .gold:    return NSColor(calibratedRed: 1.00, green: 0.84, blue: 0.32, alpha: 1.0)
+        case .cyan:    return NSColor(calibratedRed: 0.25, green: 0.96, blue: 1.00, alpha: 1.0)
+        case .magenta: return NSColor(calibratedRed: 1.00, green: 0.24, blue: 0.88, alpha: 1.0)
+        case .gold:    return NSColor(calibratedRed: 1.00, green: 0.84, blue: 0.30, alpha: 1.0)
         case .white:   return NSColor(calibratedRed: 0.96, green: 0.98, blue: 1.00, alpha: 1.0)
         }
     }
 
     var glowColor: NSColor {
         switch self {
-        case .cyan:    return NSColor(calibratedRed: 0.00, green: 0.78, blue: 1.00, alpha: 1.0)
-        case .magenta: return NSColor(calibratedRed: 0.95, green: 0.08, blue: 0.78, alpha: 1.0)
-        case .gold:    return NSColor(calibratedRed: 1.00, green: 0.52, blue: 0.06, alpha: 1.0)
-        case .white:   return NSColor(calibratedRed: 0.65, green: 0.85, blue: 1.00, alpha: 1.0)
+        case .cyan:    return NSColor(calibratedRed: 0.00, green: 0.80, blue: 1.00, alpha: 1.0)
+        case .magenta: return NSColor(calibratedRed: 0.98, green: 0.06, blue: 0.80, alpha: 1.0)
+        case .gold:    return NSColor(calibratedRed: 1.00, green: 0.50, blue: 0.05, alpha: 1.0)
+        case .white:   return NSColor(calibratedRed: 0.65, green: 0.86, blue: 1.00, alpha: 1.0)
         }
     }
 }
@@ -53,7 +53,10 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
         Task {
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                guard let display = content.displays.first else { return }
+                guard let display = content.displays.first else {
+                    self.isRunning = false
+                    return
+                }
 
                 let filter = SCContentFilter(display: display, excludingWindows: [])
                 let config = SCStreamConfiguration()
@@ -101,7 +104,7 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
             UnsafeBufferPointer(start: $0, count: floatCount)
         }
 
-        // Low-pass filter (~140 Hz) to lock tightly onto bass kicks & beat drops
+        // Low-pass filter (~140 Hz) to isolate bass kicks & drops
         let alpha: Float = 0.018
         var bassSumSq: Float = 0
         var count = 0
@@ -117,11 +120,11 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
         avgEnergy = avgEnergy * 0.94 + bassRMS * 0.06
 
         let now = CACurrentMediaTime()
-        let threshold = max(avgEnergy * 1.48, 0.016)
+        let threshold = max(avgEnergy * 1.42, 0.014)
         if bassRMS > threshold && (now - lastBeatTime) > 0.22 {
             lastBeatTime = now
-            let ratio = min(max((bassRMS - avgEnergy) / max(avgEnergy, 0.01), 0.35), 2.0)
-            let intensity = CGFloat(min(max(ratio * 0.65, 0.35), 1.0))
+            let ratio = min(max((bassRMS - avgEnergy) / max(avgEnergy, 0.01), 0.40), 2.0)
+            let intensity = CGFloat(min(max(ratio * 0.68, 0.40), 1.0))
             DispatchQueue.main.async { [weak self] in
                 self?.onBeatDrop?(intensity)
             }
@@ -146,17 +149,17 @@ final class LightningOverlayView: NSView {
     func strike(toward target: CGPoint) {
         guard let rootLayer = layer else { return }
 
-        // Subtle brief electric sky flash
+        // Brief electric flash
         let flash = CALayer()
         flash.frame = bounds
-        flash.backgroundColor = theme.primaryColor.withAlphaComponent(0.11).cgColor
+        flash.backgroundColor = theme.primaryColor.withAlphaComponent(0.14).cgColor
         flash.opacity = 0
         rootLayer.addSublayer(flash)
 
         let flashAnim = CAKeyframeAnimation(keyPath: "opacity")
-        flashAnim.values = [0.0, 1.0, 0.2, 0.85, 0.0]
-        flashAnim.keyTimes = [0.0, 0.08, 0.22, 0.35, 1.0]
-        flashAnim.duration = 0.28
+        flashAnim.values = [0.0, 1.0, 0.2, 0.9, 0.0]
+        flashAnim.keyTimes = [0.0, 0.08, 0.22, 0.36, 1.0]
+        flashAnim.duration = 0.30
         flashAnim.fillMode = .forwards
         flashAnim.isRemovedOnCompletion = false
         CATransaction.begin()
@@ -164,44 +167,39 @@ final class LightningOverlayView: NSView {
         flash.add(flashAnim, forKey: "flash")
         CATransaction.commit()
 
-        // Start bolt from top edge above/offset from the lyric target
-        let startX = min(max(target.x + CGFloat.random(in: -220...220), 40), bounds.width - 40)
+        let startX = min(max(target.x + CGFloat.random(in: -240...240), 40), bounds.width - 40)
         let startPt = CGPoint(x: startX, y: bounds.height + 10)
+        let mainPath = buildBoltPath(from: startPt, to: target, segments: 11, jitter: 56, addBranches: true)
 
-        let mainPath = buildBoltPath(from: startPt, to: target, segments: 11, jitter: 52, addBranches: true)
-
-        // Outer neon glow bolt
         let glowBolt = CAShapeLayer()
         glowBolt.frame = bounds
         glowBolt.path = mainPath
         glowBolt.fillColor = NSColor.clear.cgColor
         glowBolt.strokeColor = theme.primaryColor.cgColor
-        glowBolt.lineWidth = 5.0
+        glowBolt.lineWidth = 5.5
         glowBolt.lineCap = .round
         glowBolt.lineJoin = .round
         glowBolt.shadowColor = theme.glowColor.cgColor
-        glowBolt.shadowRadius = 22
+        glowBolt.shadowRadius = 24
         glowBolt.shadowOpacity = 1.0
         glowBolt.shadowOffset = .zero
 
-        // Razor-sharp white-hot electric core bolt
         let coreBolt = CAShapeLayer()
         coreBolt.frame = bounds
         coreBolt.path = mainPath
         coreBolt.fillColor = NSColor.clear.cgColor
         coreBolt.strokeColor = NSColor.white.cgColor
-        coreBolt.lineWidth = 1.9
+        coreBolt.lineWidth = 2.0
         coreBolt.lineCap = .round
         coreBolt.lineJoin = .round
 
         rootLayer.addSublayer(glowBolt)
         rootLayer.addSublayer(coreBolt)
 
-        // Electric flicker & fade animation
         let flicker = CAKeyframeAnimation(keyPath: "opacity")
-        flicker.values = [0.0, 1.0, 0.25, 1.0, 0.45, 0.0]
-        flicker.keyTimes = [0.0, 0.06, 0.18, 0.30, 0.58, 1.0]
-        flicker.duration = 0.36
+        flicker.values = [0.0, 1.0, 0.25, 1.0, 0.5, 0.0]
+        flicker.keyTimes = [0.0, 0.06, 0.18, 0.32, 0.60, 1.0]
+        flicker.duration = 0.38
         flicker.fillMode = .forwards
         flicker.isRemovedOnCompletion = false
 
@@ -235,83 +233,85 @@ final class LightningOverlayView: NSView {
         path.addLine(to: end)
         points.append(end)
 
-        // Add 2-3 forked side branches for authentic lightning energy
         if addBranches {
             for idx in stride(from: 2, to: points.count - 2, by: 3) {
                 let origin = points[idx]
                 let dirX: CGFloat = Bool.random() ? 1 : -1
                 let branchEnd = CGPoint(
-                    x: origin.x + dirX * CGFloat.random(in: 75...175),
+                    x: origin.x + dirX * CGFloat.random(in: 80...180),
                     y: origin.y - CGFloat.random(in: 65...150)
                 )
-                let branch = buildBoltPath(from: origin, to: branchEnd, segments: 4, jitter: 22, addBranches: false)
-                path.addPath(branch)
+                path.addPath(buildBoltPath(from: origin, to: branchEnd, segments: 4, jitter: 22, addBranches: false))
             }
         }
         return path
     }
 }
 
-// MARK: - Adaptive Dynamic Floating Neon Lyrics View (Lightning for Fast · Soft Ethereal for Slow)
+// MARK: - Pure CoreAnimation Retina Neon Lyrics Overlay (100% Reliable & Crisp!)
 
 final class DynamicNeonLyricsView: NSView {
     var onFastLyricStrike: ((CGPoint) -> Void)?
 
     private var theme: NeonTheme = .cyan
-    private var activeContainer: NSView?
+    private var activeGroupLayer: CALayer?
+    private let trackLayer = CATextLayer()
     private var lastLineText: String = ""
     private var lastWasFast: Bool = false
     private var slotIndex: Int = 0
     private(set) var lastAnchorPoint: CGPoint = .zero
 
-    private let trackPill = NSTextField(labelWithString: "")
-
     private let slots: [(x: CGFloat, y: CGFloat, tilt: CGFloat)] = [
-        (0.50, 0.32,  0.0),
-        (0.32, 0.64, -2.4),
-        (0.68, 0.56,  2.2),
-        (0.46, 0.72, -1.4),
-        (0.64, 0.35,  1.9),
-        (0.35, 0.39, -1.9)
+        (0.50, 0.34,  0.0),
+        (0.32, 0.64, -2.5),
+        (0.68, 0.58,  2.2),
+        (0.47, 0.72, -1.3),
+        (0.64, 0.36,  1.8),
+        (0.35, 0.40, -1.8)
     ]
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
-        setupTrackPill()
-        alphaValue = 0.0
+        setupTrackLayer()
+        layer?.opacity = 0.0
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func setupTrackPill() {
-        trackPill.alignment = .center
-        trackPill.isBezeled = false
-        trackPill.drawsBackground = false
-        trackPill.isEditable = false
-        trackPill.isSelectable = false
-        trackPill.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
-        trackPill.textColor = NSColor.white.withAlphaComponent(0.76)
-        trackPill.wantsLayer = true
-        addSubview(trackPill)
-        applyTheme(.cyan)
+    private var backingScale: CGFloat {
+        window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    }
+
+    private func setupTrackLayer() {
+        trackLayer.alignmentMode = .center
+        trackLayer.isWrapped = false
+        trackLayer.truncationMode = .end
+        trackLayer.contentsScale = backingScale
+        trackLayer.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
+        trackLayer.fontSize = 14
+        trackLayer.foregroundColor = NSColor.white.withAlphaComponent(0.82).cgColor
+        trackLayer.shadowColor = theme.glowColor.cgColor
+        trackLayer.shadowRadius = 10
+        trackLayer.shadowOpacity = 0.9
+        trackLayer.shadowOffset = .zero
+        layer?.addSublayer(trackLayer)
     }
 
     override func layout() {
         super.layout()
         let w = min(bounds.width * 0.80, 960)
-        trackPill.frame = NSRect(x: (bounds.width - w) * 0.5, y: max(bounds.height * 0.06, 56), width: w, height: 24)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        trackLayer.contentsScale = backingScale
+        trackLayer.frame = CGRect(x: (bounds.width - w) * 0.5, y: max(bounds.height * 0.065, 58), width: w, height: 26)
+        CATransaction.commit()
     }
 
     func applyTheme(_ newTheme: NeonTheme) {
         theme = newTheme
-        let glow = NSShadow()
-        glow.shadowColor = theme.glowColor.withAlphaComponent(0.85)
-        glow.shadowBlurRadius = 12
-        glow.shadowOffset = .zero
-        trackPill.shadow = glow
-
+        trackLayer.shadowColor = theme.glowColor.cgColor
         if !lastLineText.isEmpty {
             let text = lastLineText
             let wasFast = lastWasFast
@@ -321,35 +321,41 @@ final class DynamicNeonLyricsView: NSView {
     }
 
     func pulseOnBeat(intensity: CGFloat) {
-        guard let container = activeContainer, let layer = container.layer else { return }
-        let scaleAmt = 1.0 + 0.055 * intensity
+        guard let g = activeGroupLayer else { return }
+        let scaleAmt = 1.0 + 0.06 * intensity
         let pulse = CAKeyframeAnimation(keyPath: "transform.scale")
         pulse.values = [1.0, scaleAmt, 1.0]
-        pulse.keyTimes = [0.0, 0.20, 1.0]
+        pulse.keyTimes = [0.0, 0.22, 1.0]
         pulse.duration = 0.28
         pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        layer.add(pulse, forKey: "beatPulse")
+        g.add(pulse, forKey: "beatPulse")
     }
 
     func update(current: String, trackInfo: String, visible: Bool, isFast: Bool) {
+        guard let root = layer else { return }
+
         if !visible {
-            if alphaValue > 0.01 {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.55
-                    self.animator().alphaValue = 0.0
-                }
+            if root.opacity > 0.01 {
+                let fadeOut = CABasicAnimation(keyPath: "opacity")
+                fadeOut.fromValue = root.opacity
+                fadeOut.toValue = 0.0
+                fadeOut.duration = 0.5
+                root.opacity = 0.0
+                root.add(fadeOut, forKey: "visFade")
             }
             return
         }
 
-        if alphaValue < 0.99 {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.45
-                self.animator().alphaValue = 1.0
-            }
+        if root.opacity < 0.99 {
+            let fadeIn = CABasicAnimation(keyPath: "opacity")
+            fadeIn.fromValue = root.opacity
+            fadeIn.toValue = 1.0
+            fadeIn.duration = 0.4
+            root.opacity = 1.0
+            root.add(fadeIn, forKey: "visFade")
         }
 
-        trackPill.stringValue = trackInfo
+        trackLayer.string = trackInfo
 
         if current != lastLineText && !current.isEmpty {
             showDynamicLine(current, isFast: isFast)
@@ -357,116 +363,142 @@ final class DynamicNeonLyricsView: NSView {
     }
 
     private func showDynamicLine(_ text: String, isFast: Bool) {
+        guard let root = layer else { return }
         lastLineText = text
         lastWasFast = isFast
 
-        // Exit previous lyric line: crisp snap for fast songs, dreamy float-away for slow songs
-        if let old = activeContainer {
-            activeContainer = nil
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = isFast ? 0.28 : 1.05
-                ctx.timingFunction = CAMediaTimingFunction(name: isFast ? .easeOut : .easeInEaseOut)
-                old.animator().alphaValue = 0.0
-                var f = old.frame
-                f.origin.y += isFast ? 18 : 48
-                old.animator().frame = f
-            }, completionHandler: {
-                old.removeFromSuperview()
-            })
+        // Smoothly exit the previous lyric
+        if let old = activeGroupLayer {
+            activeGroupLayer = nil
+            let dur = isFast ? 0.26 : 0.95
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = old.presentation()?.opacity ?? 1.0
+            fade.toValue = 0.0
+            fade.duration = dur
+
+            let rise = CABasicAnimation(keyPath: "transform.translation.y")
+            rise.fromValue = 0.0
+            rise.toValue = isFast ? 22.0 : 52.0
+            rise.duration = dur
+
+            let exitGroup = CAAnimationGroup()
+            exitGroup.animations = [fade, rise]
+            exitGroup.duration = dur
+            exitGroup.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            exitGroup.fillMode = .forwards
+            exitGroup.isRemovedOnCompletion = false
+
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { old.removeFromSuperlayer() }
+            old.add(exitGroup, forKey: "exitLyric")
+            CATransaction.commit()
         }
 
         let slot = slots[slotIndex % slots.count]
         slotIndex += 1
 
-        let boxW = min(bounds.width * 0.58, 840)
-        let boxH: CGFloat = 135
-        let cx = min(max(bounds.width * slot.x, boxW * 0.5 + 36), bounds.width - boxW * 0.5 - 36)
-        let cy = min(max(bounds.height * slot.y, boxH * 0.5 + 95), bounds.height - boxH * 0.5 - 60)
+        let boxW = min(bounds.width * 0.60, 860)
+        let boxH: CGFloat = 150
+        let cx = min(max(bounds.width * slot.x, boxW * 0.5 + 40), bounds.width - boxW * 0.5 - 40)
+        let cy = min(max(bounds.height * slot.y, boxH * 0.5 + 100), bounds.height - boxH * 0.5 - 65)
         lastAnchorPoint = CGPoint(x: cx, y: cy)
 
-        let startOffsetY: CGFloat = isFast ? 0 : -30
-        let container = NSView(frame: NSRect(x: cx - boxW * 0.5, y: cy - boxH * 0.5 + startOffsetY, width: boxW, height: boxH))
-        container.wantsLayer = true
-        container.alphaValue = 0.0
+        let group = CALayer()
+        group.bounds = CGRect(x: 0, y: 0, width: boxW, height: boxH)
+        group.position = CGPoint(x: cx, y: cy)
+        group.contentsScale = backingScale
 
-        let font = NSFont.systemFont(ofSize: isFast ? 42 : 38, weight: isFast ? .black : .bold)
+        let fontSize: CGFloat = isFast ? 44 : 38
+        let font = NSFont.systemFont(ofSize: fontSize, weight: isFast ? .black : .bold)
+        let scale = backingScale
 
-        // Outer neon bloom layer
-        let glowLabel = NSTextField(wrappingLabelWithString: text)
-        glowLabel.alignment = .center
-        glowLabel.font = font
-        glowLabel.textColor = theme.primaryColor
-        glowLabel.maximumNumberOfLines = 3
-        glowLabel.frame = container.bounds
-        let outerGlow = NSShadow()
-        outerGlow.shadowColor = theme.glowColor
-        outerGlow.shadowBlurRadius = isFast ? 30 : 22
-        outerGlow.shadowOffset = .zero
-        glowLabel.shadow = outerGlow
-        container.addSubview(glowLabel)
+        // Outer neon bloom text layer
+        let glowText = CATextLayer()
+        glowText.frame = group.bounds
+        glowText.contentsScale = scale
+        glowText.alignmentMode = .center
+        glowText.isWrapped = true
+        glowText.font = font
+        glowText.fontSize = fontSize
+        glowText.string = text
+        glowText.foregroundColor = theme.primaryColor.cgColor
+        glowText.shadowColor = theme.glowColor.cgColor
+        glowText.shadowRadius = isFast ? 28 : 20
+        glowText.shadowOpacity = 1.0
+        glowText.shadowOffset = .zero
+        group.addSublayer(glowText)
 
-        // Crisp white-hot core layer
-        let coreLabel = NSTextField(wrappingLabelWithString: text)
-        coreLabel.alignment = .center
-        coreLabel.font = font
-        coreLabel.textColor = NSColor.white
-        coreLabel.maximumNumberOfLines = 3
-        coreLabel.frame = container.bounds
-        let innerGlow = NSShadow()
-        innerGlow.shadowColor = theme.primaryColor.withAlphaComponent(0.95)
-        innerGlow.shadowBlurRadius = isFast ? 14 : 9
-        innerGlow.shadowOffset = .zero
-        coreLabel.shadow = innerGlow
-        container.addSubview(coreLabel)
+        // Blazing white-hot core text layer
+        let coreText = CATextLayer()
+        coreText.frame = group.bounds
+        coreText.contentsScale = scale
+        coreText.alignmentMode = .center
+        coreText.isWrapped = true
+        coreText.font = font
+        coreText.fontSize = fontSize
+        coreText.string = text
+        coreText.foregroundColor = NSColor.white.cgColor
+        coreText.shadowColor = theme.primaryColor.cgColor
+        coreText.shadowRadius = isFast ? 12 : 8
+        coreText.shadowOpacity = 1.0
+        coreText.shadowOffset = .zero
+        group.addSublayer(coreText)
 
-        addSubview(container)
-        activeContainer = container
+        // Apply subtle stylish rotation cleanly via CATransform3D
+        let rad = (isFast ? slot.tilt * 1.4 : slot.tilt * 0.85) * .pi / 180.0
+        group.transform = CATransform3DMakeRotation(rad, 0, 0, 1)
 
-        if let l = container.layer {
-            let rad = (isFast ? slot.tilt * 1.45 : slot.tilt * 0.8) * .pi / 180.0
-            l.setAffineTransform(CGAffineTransform(rotationAngle: rad))
+        root.addSublayer(group)
+        activeGroupLayer = group
 
-            if isFast {
-                // FAST LYRICS: Electric snap-in + lightning strike!
-                container.alphaValue = 1.0
-                let electricFlash = CAKeyframeAnimation(keyPath: "opacity")
-                electricFlash.values = [0.0, 1.0, 0.35, 1.0]
-                electricFlash.keyTimes = [0.0, 0.25, 0.55, 1.0]
-                electricFlash.duration = 0.20
-                l.add(electricFlash, forKey: "electricSnap")
+        if isFast {
+            // FAST / HYPE LYRIC: Electric neon flash + lightning strike!
+            let flash = CAKeyframeAnimation(keyPath: "opacity")
+            flash.values = [0.0, 1.0, 0.3, 1.0]
+            flash.keyTimes = [0.0, 0.25, 0.52, 1.0]
+            flash.duration = 0.22
+            group.opacity = 1.0
+            group.add(flash, forKey: "fastFlash")
 
-                let pop = CAKeyframeAnimation(keyPath: "transform.scale")
-                pop.values = [0.84, 1.08, 1.0]
-                pop.keyTimes = [0.0, 0.45, 1.0]
-                pop.duration = 0.22
-                pop.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                l.add(pop, forKey: "electricPop")
+            let pop = CAKeyframeAnimation(keyPath: "transform.scale")
+            pop.values = [0.84, 1.09, 1.0]
+            pop.keyTimes = [0.0, 0.42, 1.0]
+            pop.duration = 0.24
+            pop.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            group.add(pop, forKey: "fastPop")
 
-                onFastLyricStrike?(lastAnchorPoint)
-            } else {
-                // SLOW SONG: Ultra-soft, ethereal floating entrance
-                let floatAnim = CABasicAnimation(keyPath: "position.y")
-                floatAnim.byValue = 14.0
-                floatAnim.duration = 3.6
-                floatAnim.autoreverses = true
-                floatAnim.repeatCount = .infinity
-                floatAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                l.add(floatAnim, forKey: "gentleFloat")
+            onFastLyricStrike?(lastAnchorPoint)
+        } else {
+            // SLOW SONG: Ultra-soft dreamy ethereal entrance + calm float
+            let fadeIn = CABasicAnimation(keyPath: "opacity")
+            fadeIn.fromValue = 0.0
+            fadeIn.toValue = 1.0
+            fadeIn.duration = 1.15
+            fadeIn.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            group.opacity = 1.0
+            group.add(fadeIn, forKey: "softFade")
 
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 1.15
-                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    container.animator().alphaValue = 1.0
-                    var targetFrame = container.frame
-                    targetFrame.origin.y += 30
-                    container.animator().frame = targetFrame
-                }
-            }
+            let driftIn = CABasicAnimation(keyPath: "transform.translation.y")
+            driftIn.fromValue = -28.0
+            driftIn.toValue = 0.0
+            driftIn.duration = 1.15
+            driftIn.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            group.add(driftIn, forKey: "softDrift")
+
+            let gentleFloat = CABasicAnimation(keyPath: "transform.translation.y")
+            gentleFloat.fromValue = 0.0
+            gentleFloat.toValue = 12.0
+            gentleFloat.duration = 3.4
+            gentleFloat.beginTime = CACurrentMediaTime() + 1.15
+            gentleFloat.autoreverses = true
+            gentleFloat.repeatCount = .infinity
+            gentleFloat.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            group.add(gentleFloat, forKey: "gentleFloat")
         }
     }
 }
 
-// MARK: - Synced Lyrics Engine (with Automatic Fast vs. Slow Pace Detection)
+// MARK: - Synced Lyrics Engine (Spotify & Apple Music + Fast/Slow Pace Detection)
 
 struct LyricLine {
     let time: Double
@@ -489,6 +521,8 @@ final class MusicLyricsEngine {
     private var inFlightKeys: Set<String> = []
     private var isEnabled: Bool = true
     private var lastEmittedLine: String = ""
+    private(set) var isPlayingMusic: Bool = false
+    private(set) var currentTrackIsFast: Bool = false
 
     func start() {
         stop()
@@ -501,6 +535,7 @@ final class MusicLyricsEngine {
     func stop() {
         timer?.invalidate()
         timer = nil
+        isPlayingMusic = false
         onUpdate?("", "", false, false, false)
     }
 
@@ -520,6 +555,7 @@ final class MusicLyricsEngine {
         let musicRunning = isAppRunning("com.apple.Music")
 
         if !spotifyRunning && !musicRunning {
+            isPlayingMusic = false
             DispatchQueue.main.async { self.onUpdate?("", "", false, false, false) }
             return
         }
@@ -538,10 +574,12 @@ final class MusicLyricsEngine {
             }
 
             guard let active = track, active.isPlaying, !active.title.isEmpty else {
+                self.isPlayingMusic = false
                 DispatchQueue.main.async { self.onUpdate?("", "", false, false, false) }
                 return
             }
 
+            self.isPlayingMusic = true
             let key = "\(active.artist.lowercased())|\(active.title.lowercased())"
             let trackInfo = "♪  \(active.title) — \(active.artist)  (\(active.sourceApp))"
 
@@ -643,6 +681,7 @@ final class MusicLyricsEngine {
         if lines.isEmpty {
             let changed = (fallbackTitle != lastEmittedLine)
             lastEmittedLine = fallbackTitle
+            currentTrackIsFast = false
             DispatchQueue.main.async {
                 self.onUpdate?(fallbackTitle, trackInfo, true, changed, false)
             }
@@ -659,7 +698,6 @@ final class MusicLyricsEngine {
         let changed = (currText != lastEmittedLine)
         lastEmittedLine = currText
 
-        // Measure lyric speed: short interval (< 2.3s) or fast word rate (> 3.0 words/sec) -> FAST LIGHTNING VIBE!
         var isFast = false
         if activeIdx >= 0 {
             let durationToNext: Double
@@ -672,8 +710,9 @@ final class MusicLyricsEngine {
             }
             let wordCount = Double(currText.split(separator: " ").count)
             let wordsPerSec = wordCount / durationToNext
-            isFast = (durationToNext < 2.25) || (wordsPerSec > 3.0)
+            isFast = (durationToNext < 2.4) || (wordsPerSec > 2.8)
         }
+        currentTrackIsFast = isFast
 
         DispatchQueue.main.async {
             self.onUpdate?(currText, trackInfo, true, changed, isFast)
@@ -681,7 +720,7 @@ final class MusicLyricsEngine {
     }
 }
 
-// MARK: - Seamless 4K Video Wallpaper View (with 3% Overscan for Glitch-Free Screen Shake)
+// MARK: - Seamless 4K Video Wallpaper View (with 3.5% Overscan for Glitch-Free Screen Shake)
 
 final class VideoWallpaperView: NSView {
     let playerLayer: AVPlayerLayer
@@ -699,9 +738,8 @@ final class VideoWallpaperView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func layoutPlayerOverscan() {
-        // 3% overscan around all edges ensures shaking the screen NEVER exposes black borders!
-        let padX = bounds.width * 0.03
-        let padY = bounds.height * 0.03
+        let padX = bounds.width * 0.035
+        let padY = bounds.height * 0.035
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         playerLayer.frame = bounds.insetBy(dx: -padX, dy: -padY)
@@ -726,26 +764,29 @@ final class ShakeableDesktopView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Subtle, punchy damped camera shake synced to music beat drops
+    /// Punchy damped micro-shake + subtle bass zoom thump synced to music beats
     func shakeOnBeat(intensity: CGFloat) {
         guard let l = layer else { return }
 
-        // Keep shake subtle & stylish (±3px to ±9px)
-        let amp = 3.0 + intensity * 6.5
+        let amp = 5.0 + intensity * 9.0
         let dirX: CGFloat = Bool.random() ? 1 : -1
         let dirY: CGFloat = Bool.random() ? 1 : -1
 
         let shakeX = CAKeyframeAnimation(keyPath: "transform.translation.x")
-        shakeX.values = [0, dirX * amp, -dirX * amp * 0.65, dirX * amp * 0.35, -dirX * amp * 0.12, 0]
+        shakeX.values = [0, dirX * amp, -dirX * amp * 0.65, dirX * amp * 0.35, -dirX * amp * 0.14, 0]
         shakeX.keyTimes = [0.0, 0.16, 0.36, 0.58, 0.80, 1.0]
 
         let shakeY = CAKeyframeAnimation(keyPath: "transform.translation.y")
         shakeY.values = [0, dirY * amp * 0.75, -dirY * amp * 0.5, dirY * amp * 0.25, 0]
         shakeY.keyTimes = [0.0, 0.20, 0.45, 0.72, 1.0]
 
+        let zoom = CAKeyframeAnimation(keyPath: "transform.scale")
+        zoom.values = [1.0, 1.0 + 0.014 * intensity, 1.0]
+        zoom.keyTimes = [0.0, 0.22, 1.0]
+
         let group = CAAnimationGroup()
-        group.animations = [shakeX, shakeY]
-        group.duration = 0.24 + Double(intensity) * 0.06
+        group.animations = [shakeX, shakeY, zoom]
+        group.duration = 0.26 + Double(intensity) * 0.06
         group.timingFunction = CAMediaTimingFunction(name: .easeOut)
 
         l.add(group, forKey: "beatScreenShake")
@@ -902,6 +943,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let lyricsEngine = MusicLyricsEngine()
     private let beatDetector = AudioBeatDetector()
+    private var fallbackBeatTimer: Timer?
 
     private var sourceVideoURL: URL?
     private var playableVideoURL: URL?
@@ -955,30 +997,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerSystemObservers()
 
         beatDetector.onBeatDrop = { [weak self] intensity in
-            guard let self = self, !self.isPaused else { return }
-            if self.beatShakeEnabled {
-                for root in self.rootViews {
-                    root.shakeOnBeat(intensity: intensity)
-                }
-            }
-            if self.lyricsEnabled {
-                for l in self.lyricsViews {
-                    l.pulseOnBeat(intensity: intensity)
-                }
-            }
+            self?.triggerBeatShake(intensity: intensity)
         }
         if beatShakeEnabled {
             beatDetector.start()
         }
 
+        // Smooth rhythmic pulse fallback when music is playing if Screen & System Audio permission isn't granted yet
+        fallbackBeatTimer = Timer.scheduledTimer(withTimeInterval: 0.52, repeats: true) { [weak self] _ in
+            guard let self = self,
+                  self.beatShakeEnabled,
+                  !self.isPaused,
+                  !self.beatDetector.hasLiveAudio,
+                  self.lyricsEngine.isPlayingMusic else { return }
+            let intensity: CGFloat = self.lyricsEngine.currentTrackIsFast ? 0.65 : 0.30
+            self.triggerBeatShake(intensity: intensity)
+        }
+
         lyricsEngine.onUpdate = { [weak self] curr, trackInfo, visible, lineChanged, isFast in
             guard let self = self else { return }
-            for (idx, view) in self.lyricsViews.enumerated() {
+            for view in self.lyricsViews {
                 view.update(current: curr, trackInfo: trackInfo, visible: visible && self.lyricsEnabled, isFast: isFast)
-                // If live system audio capture permission isn't granted yet, still give a subtle bass shake on fast lyric drops
-                if lineChanged && visible && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio && idx < self.rootViews.count {
-                    self.rootViews[idx].shakeOnBeat(intensity: isFast ? 0.80 : 0.32)
-                }
+            }
+            if lineChanged && visible && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
+                self.triggerBeatShake(intensity: isFast ? 0.85 : 0.42)
             }
         }
         lyricsEngine.setEnabled(lyricsEnabled)
@@ -987,6 +1029,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             loadAndApplyVideo(src)
         } else {
             chooseVideoFile()
+        }
+    }
+
+    private func triggerBeatShake(intensity: CGFloat) {
+        guard !isPaused else { return }
+        if beatShakeEnabled {
+            for root in rootViews {
+                root.shakeOnBeat(intensity: intensity)
+            }
+        }
+        if lyricsEnabled {
+            for l in lyricsViews {
+                l.pulseOnBeat(intensity: intensity)
+            }
         }
     }
 
@@ -1085,7 +1141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lyricsView.onFastLyricStrike = { [weak lightningView, weak root, weak self] targetPt in
                 lightningView?.strike(toward: targetPt)
                 if self?.beatShakeEnabled == true {
-                    root?.shakeOnBeat(intensity: 0.72)
+                    root?.shakeOnBeat(intensity: 0.85)
                 }
             }
             root.addSubview(lyricsView)
@@ -1305,6 +1361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func quitApp() {
+        fallbackBeatTimer?.invalidate()
         beatDetector.stop()
         lyricsEngine.stop()
         NSApp.terminate(nil)
