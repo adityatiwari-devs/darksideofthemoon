@@ -1082,6 +1082,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let beatDetector = AudioBeatDetector()
     private var occlusionTimer: Timer?
     private var isDesktopCovered: Bool = false
+    private var lastScreenFrames: [NSRect] = []
+    private var screenChangeWorkItem: DispatchWorkItem?
 
     private var useStormWebMode: Bool = true
     private var use3DPrismMode: Bool = false
@@ -1358,6 +1360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         for win in windows {
             win.orderOut(nil)
+            win.contentView = nil
             win.close()
         }
         windows.removeAll()
@@ -1394,6 +1397,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        lastScreenFrames = NSScreen.screens.map { $0.frame }
+
         for screen in NSScreen.screens {
             let frame = screen.frame
             let vis = screen.visibleFrame
@@ -1410,7 +1415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 backing: .buffered,
                 defer: false
             )
-            window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
+            window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
             window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
             window.ignoresMouseEvents = true
             window.isOpaque = true
@@ -1507,7 +1512,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wsCenter.addObserver(self, selector: #selector(handleSpaceChange), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
     }
 
-    @objc private func handleScreenChange() { rebuildWallpaperWindows() }
+    private func updateSafeInsetsOnly() {
+        let screens = NSScreen.screens
+        for (idx, screen) in screens.enumerated() {
+            let frame = screen.frame
+            let vis = screen.visibleFrame
+            let insets = NSEdgeInsets(
+                top: max(frame.maxY - vis.maxY, 32),
+                left: max(vis.minX - frame.minX, 16),
+                bottom: max(vis.minY - frame.minY, 72),
+                right: max(frame.maxX - vis.maxX, 16)
+            )
+            if idx < stormViews.count { stormViews[idx].setSafeInsets(insets) }
+            if idx < songInfoViews.count { songInfoViews[idx].setVisibleFrameInsets(insets) }
+        }
+    }
+
+    @objc private func handleScreenChange() {
+        let currentFrames = NSScreen.screens.map { $0.frame }
+        guard currentFrames != lastScreenFrames || windows.isEmpty else {
+            // Same display geometry (e.g. Dock/menu bar/Space shift) — keep existing WebView alive!
+            updateSafeInsetsOnly()
+            return
+        }
+        screenChangeWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.rebuildWallpaperWindows()
+        }
+        screenChangeWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: item)
+    }
 
     @objc private func handleSpaceChange() {
         checkDesktopOcclusion()
