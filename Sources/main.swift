@@ -3,6 +3,8 @@ import AVFoundation
 import CoreGraphics
 import CoreMedia
 import CryptoKit
+import Metal
+import SceneKit
 import ScreenCaptureKit
 import UniformTypeIdentifiers
 
@@ -947,6 +949,8 @@ enum VideoCompatibility {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windows: [DesktopWallpaperWindow] = []
     private var rootViews: [ShakeableDesktopView] = []
+    private var prismViews: [PrismSceneView] = []
+    private var songInfoViews: [SongInfoOverlayView] = []
     private var lightningViews: [LightningOverlayView] = []
     private var lyricsViews: [DynamicNeonLyricsView] = []
     private var queuePlayer: AVQueuePlayer?
@@ -956,6 +960,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let lyricsEngine = MusicLyricsEngine()
     private let beatDetector = AudioBeatDetector()
 
+    private var use3DPrismMode: Bool = false
+    private var prismGLBURL: URL?
     private var sourceVideoURL: URL?
     private var playableVideoURL: URL?
     private var isConverting: Bool = false
@@ -966,6 +972,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var neonTheme: NeonTheme = .cyan
 
     private var currentVideoItem: NSMenuItem?
+    private var prismModeMenuItem: NSMenuItem?
+    private var videoModeMenuItem: NSMenuItem?
     private var pauseMenuItem: NSMenuItem?
     private var muteMenuItem: NSMenuItem?
     private var shakeMenuItem: NSMenuItem?
@@ -981,7 +989,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
     }
 
-    init(initialVideoPath: String?) {
+    init(initialVideoPath: String?, initialPrismPath: String?) {
         super.init()
         if defaults.object(forKey: "beatShakeEnabled") != nil {
             beatShakeEnabled = defaults.bool(forKey: "beatShakeEnabled")
@@ -994,8 +1002,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             neonTheme = parsed
         }
 
+        // Locate 3D glass-prism.glb (CLI arg -> bundled resource -> scratch path)
+        if let p = initialPrismPath, FileManager.default.fileExists(atPath: p) {
+            self.prismGLBURL = URL(fileURLWithPath: p)
+            self.use3DPrismMode = true
+            defaults.set(true, forKey: "use3DPrismMode")
+            defaults.set(p, forKey: "prismPath")
+        } else if let bundled = Bundle.main.url(forResource: "glass-prism", withExtension: "glb") {
+            self.prismGLBURL = bundled
+            self.use3DPrismMode = defaults.bool(forKey: "use3DPrismMode")
+        } else if let savedP = defaults.string(forKey: "prismPath"), FileManager.default.fileExists(atPath: savedP) {
+            self.prismGLBURL = URL(fileURLWithPath: savedP)
+            self.use3DPrismMode = defaults.bool(forKey: "use3DPrismMode")
+        }
+
         if let path = initialVideoPath, FileManager.default.fileExists(atPath: path) {
             self.sourceVideoURL = URL(fileURLWithPath: path)
+            self.use3DPrismMode = false
+            defaults.set(false, forKey: "use3DPrismMode")
             defaults.set(path, forKey: "videoPath")
         } else if let savedPath = defaults.string(forKey: "videoPath"),
                   FileManager.default.fileExists(atPath: savedPath) {
@@ -1016,18 +1040,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         lyricsEngine.onUpdate = { [weak self] curr, trackInfo, visible, lineChanged, isFast in
             guard let self = self else { return }
-            for view in self.lyricsViews {
-                view.update(current: curr, trackInfo: trackInfo, visible: visible && self.lyricsEnabled, isFast: isFast)
+            if self.use3DPrismMode {
+                for view in self.lyricsViews {
+                    view.update(current: "", trackInfo: "", visible: false, isFast: false)
+                }
+                for p in self.prismViews {
+                    p.update3DLyrics(current: curr, visible: visible && self.lyricsEnabled, isFast: isFast)
+                }
+                // Draw song text in separate unbloomed 2D overlay strictly inside screen.visibleFrame!
+                for info in self.songInfoViews {
+                    info.update(text: trackInfo, visible: visible && self.lyricsEnabled)
+                }
+            } else {
+                for info in self.songInfoViews {
+                    info.update(text: "", visible: false)
+                }
+                for view in self.lyricsViews {
+                    view.update(current: curr, trackInfo: trackInfo, visible: visible && self.lyricsEnabled, isFast: isFast)
+                }
             }
-            // Without live audio permission, NEVER shake on slow/soft songs; only punch on fast hype lyric drops
-            if lineChanged && visible && isFast && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
-                self.triggerBeatShake(intensity: 0.70)
+            if lineChanged && visible {
+                for p in self.prismViews {
+                    p.pulseBeams(intensity: isFast ? 0.90 : 0.25)
+                }
+                if isFast && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
+                    self.triggerBeatShake(intensity: 0.70)
+                }
             }
         }
         lyricsEngine.setEnabled(lyricsEnabled)
 
-        if let src = sourceVideoURL {
+        if use3DPrismMode, prismGLBURL != nil {
+            rebuildWallpaperWindows()
+        } else if let src = sourceVideoURL {
             loadAndApplyVideo(src)
+        } else if prismGLBURL != nil {
+            use3DPrismMode = true
+            rebuildWallpaperWindows()
         } else {
             chooseVideoFile()
         }
@@ -1035,6 +1084,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func triggerBeatShake(intensity: CGFloat) {
         guard !isPaused else { return }
+        for p in prismViews {
+            p.pulseBeams(intensity: intensity)
+        }
         if beatShakeEnabled {
             for root in rootViews {
                 root.shakeOnBeat(intensity: intensity)
@@ -1078,12 +1130,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         playerLooper = nil
         queuePlayer = nil
 
+        for p in prismViews {
+            p.isPlaying = false
+        }
+        prismViews.removeAll()
+
         for win in windows {
             win.orderOut(nil)
             win.close()
         }
         windows.removeAll()
         rootViews.removeAll()
+        songInfoViews.removeAll()
         lightningViews.removeAll()
         lyricsViews.removeAll()
     }
@@ -1091,20 +1149,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildWallpaperWindows() {
         teardownCurrentWallpaper()
 
-        guard let url = playableVideoURL, FileManager.default.fileExists(atPath: url.path) else {
+        var activePlayer: AVQueuePlayer?
+        if !use3DPrismMode {
+            guard let url = playableVideoURL, FileManager.default.fileExists(atPath: url.path) else {
+                updateMenuStates()
+                return
+            }
+            let asset = AVURLAsset(url: url)
+            let item = AVPlayerItem(asset: asset)
+            let player = AVQueuePlayer(playerItem: item)
+            player.isMuted = isMuted
+            player.actionAtItemEnd = .none
+            player.automaticallyWaitsToMinimizeStalling = false
+            let looper = AVPlayerLooper(player: player, templateItem: item)
+            self.queuePlayer = player
+            self.playerLooper = looper
+            activePlayer = player
+        } else if prismGLBURL == nil {
             updateMenuStates()
             return
         }
-
-        let asset = AVURLAsset(url: url)
-        let item = AVPlayerItem(asset: asset)
-        let player = AVQueuePlayer(playerItem: item)
-        player.isMuted = isMuted
-        player.actionAtItemEnd = .none
-        player.automaticallyWaitsToMinimizeStalling = false
-        let looper = AVPlayerLooper(player: player, templateItem: item)
-        self.queuePlayer = player
-        self.playerLooper = looper
 
         for screen in NSScreen.screens {
             let frame = screen.frame
@@ -1127,13 +1191,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let root = ShakeableDesktopView(frame: NSRect(origin: .zero, size: frame.size))
             root.autoresizingMask = [.width, .height]
 
-            let videoView = VideoWallpaperView(frame: root.bounds, player: player)
-            videoView.autoresizingMask = [.width, .height]
-            root.addSubview(videoView)
-
             let lightningView = LightningOverlayView(frame: root.bounds)
             lightningView.autoresizingMask = [.width, .height]
             lightningView.theme = neonTheme
+
+            if use3DPrismMode, let glb = prismGLBURL {
+                let padX = root.bounds.width * 0.035
+                let padY = root.bounds.height * 0.035
+                let prismView = PrismSceneView(frame: root.bounds.insetBy(dx: -padX, dy: -padY), glbURL: glb)
+                prismView.autoresizingMask = [.width, .height]
+                prismView.isPlaying = !isPaused
+                prismView.onFastLyricStrike = { [weak lightningView, weak root, weak self] targetPt in
+                    lightningView?.strike(toward: targetPt)
+                    if self?.beatShakeEnabled == true {
+                        root?.shakeOnBeat(intensity: 0.80)
+                    }
+                }
+                root.addSubview(prismView)
+                prismViews.append(prismView)
+            } else if let player = activePlayer {
+                let videoView = VideoWallpaperView(frame: root.bounds, player: player)
+                videoView.autoresizingMask = [.width, .height]
+                root.addSubview(videoView)
+            }
+
             root.addSubview(lightningView)
 
             let lyricsView = DynamicNeonLyricsView(frame: root.bounds)
@@ -1141,22 +1222,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lyricsView.applyTheme(neonTheme)
             lyricsView.onFastLyricStrike = { [weak lightningView, weak root, weak self] targetPt in
                 lightningView?.strike(toward: targetPt)
+                for p in self?.prismViews ?? [] {
+                    p.pulseBeams(intensity: 1.0)
+                }
                 if self?.beatShakeEnabled == true {
                     root?.shakeOnBeat(intensity: 0.85)
                 }
             }
             root.addSubview(lyricsView)
 
+            let songInfo = SongInfoOverlayView(frame: root.bounds)
+            songInfo.autoresizingMask = [.width, .height]
+            let vis = screen.visibleFrame
+            let insets = NSEdgeInsets(
+                top: max(frame.maxY - vis.maxY, 24),
+                left: max(vis.minX - frame.minX, 16),
+                bottom: max(vis.minY - frame.minY, 72),
+                right: max(frame.maxX - vis.maxX, 16)
+            )
+            songInfo.setVisibleFrameInsets(insets)
+            root.addSubview(songInfo)
+
             window.contentView = root
             window.orderFrontRegardless()
 
             windows.append(window)
             rootViews.append(root)
+            songInfoViews.append(songInfo)
             lightningViews.append(lightningView)
             lyricsViews.append(lyricsView)
         }
 
-        if !isPaused { player.play() }
+        if !isPaused { activePlayer?.play() }
         updateMenuStates()
     }
 
@@ -1210,6 +1307,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.currentVideoItem = currentItem
 
         menu.addItem(NSMenuItem.separator())
+
+        let prismItem = NSMenuItem(title: "3D Glass Prism Light Show", action: #selector(selectPrismMode), keyEquivalent: "3")
+        prismItem.target = self
+        menu.addItem(prismItem)
+        self.prismModeMenuItem = prismItem
+
+        let videoModeItem = NSMenuItem(title: "Custom Video Wallpaper", action: #selector(selectVideoMode), keyEquivalent: "")
+        videoModeItem.target = self
+        menu.addItem(videoModeItem)
+        self.videoModeMenuItem = videoModeItem
 
         let chooseVideoItem = NSMenuItem(title: "Choose Video File…", action: #selector(chooseVideoFile), keyEquivalent: "o")
         chooseVideoItem.target = self
@@ -1276,21 +1383,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !keepTitle {
             if isConverting {
                 currentVideoItem?.title = "Converting to Mac-native 4K…"
+            } else if use3DPrismMode {
+                currentVideoItem?.title = "Active: 3D Glass Prism Light Show"
             } else if let url = sourceVideoURL {
                 currentVideoItem?.title = "Playing: \(url.lastPathComponent)"
             } else {
                 currentVideoItem?.title = "No video selected"
             }
         }
-        let hasVideo = (playableVideoURL != nil && !isConverting)
-        pauseMenuItem?.isEnabled = hasVideo
-        muteMenuItem?.isEnabled = hasVideo
+        let hasActive = use3DPrismMode ? (prismGLBURL != nil) : (playableVideoURL != nil && !isConverting)
+        prismModeMenuItem?.state = use3DPrismMode ? .on : .off
+        prismModeMenuItem?.isEnabled = (prismGLBURL != nil)
+        videoModeMenuItem?.state = !use3DPrismMode ? .on : .off
+        pauseMenuItem?.isEnabled = hasActive
+        muteMenuItem?.isEnabled = (!use3DPrismMode && hasActive)
         muteMenuItem?.title = isMuted ? "Unmute Video Audio" : "Mute Video Audio"
         pauseMenuItem?.title = isPaused ? "Resume Wallpaper" : "Pause Wallpaper"
         shakeMenuItem?.state = beatShakeEnabled ? .on : .off
         lyricsMenuItem?.state = lyricsEnabled ? .on : .off
         for (theme, item) in themeMenuItems {
             item.state = (theme == neonTheme) ? .on : .off
+        }
+    }
+
+    @objc private func selectPrismMode() {
+        guard prismGLBURL != nil else { return }
+        use3DPrismMode = true
+        defaults.set(true, forKey: "use3DPrismMode")
+        rebuildWallpaperWindows()
+    }
+
+    @objc private func selectVideoMode() {
+        use3DPrismMode = false
+        defaults.set(false, forKey: "use3DPrismMode")
+        if let src = sourceVideoURL {
+            loadAndApplyVideo(src)
+        } else {
+            chooseVideoFile()
         }
     }
 
@@ -1304,6 +1433,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.canChooseDirectories = false
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url {
+            use3DPrismMode = false
+            defaults.set(false, forKey: "use3DPrismMode")
             loadAndApplyVideo(url)
         }
     }
@@ -1311,6 +1442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func togglePause() {
         isPaused.toggle()
         if isPaused { queuePlayer?.pause() } else { queuePlayer?.play() }
+        for p in prismViews { p.isPlaying = !isPaused }
         updateMenuStates()
     }
 
@@ -1379,13 +1511,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 // MARK: - Entry Point
 
 let args = CommandLine.arguments
+if let idx = args.firstIndex(of: "--render-prism-preview"), idx + 2 < args.count {
+    let glbPath = args[idx + 1]
+    let outPath = args[idx + 2]
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let w: CGFloat = 1512
+    let h: CGFloat = 982
+    let pw = Int(w * 2)
+    let ph = Int(h * 2)
+
+    let prism = PrismSceneView(frame: NSRect(x: 0, y: 0, width: w, height: h), glbURL: URL(fileURLWithPath: glbPath))
+    prism.update3DLyrics(current: "Tum Se Hi Din Hota Hai", visible: true, isFast: false)
+    prism.forceShowPreviewLyric()
+
+    let songInfo = SongInfoOverlayView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+    songInfo.setVisibleFrameInsets(NSEdgeInsets(top: 38, left: 20, bottom: 86, right: 20))
+    songInfo.update(text: "♪  Tum Se Hi — Pritam, Mohit Chauhan  (Spotify)", visible: true)
+    songInfo.alphaValue = 1.0
+    songInfo.layoutSubtreeIfNeeded()
+
+    let scene = prism.scene
+    let camNode = prism.cameraNode
+    prism.scene = nil
+
+    if let device = MTLCreateSystemDefaultDevice() {
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = scene
+        renderer.pointOfView = camNode
+        let scnImg = renderer.snapshot(atTime: 1.8, with: CGSize(width: pw, height: ph), antialiasingMode: .multisampling4X)
+
+        var rect = CGRect(x: 0, y: 0, width: pw, height: ph)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        if let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: pw * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            ctx.setFillColor(red: 0.012, green: 0.016, blue: 0.024, alpha: 1.0)
+            ctx.fill(rect)
+            if let cgScn = scnImg.cgImage(forProposedRect: &rect, context: nil, hints: nil) {
+                ctx.draw(cgScn, in: rect)
+            }
+            if let overlayRep = songInfo.bitmapImageRepForCachingDisplay(in: songInfo.bounds) {
+                songInfo.cacheDisplay(in: songInfo.bounds, to: overlayRep)
+                if let cgOv = overlayRep.cgImage {
+                    ctx.draw(cgOv, in: rect)
+                }
+            }
+            if let outCG = ctx.makeImage(),
+               let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: outPath) as CFURL, UTType.png.identifier as CFString, 1, nil) {
+                CGImageDestinationAddImage(dest, outCG, nil)
+                CGImageDestinationFinalize(dest)
+            }
+        }
+    }
+    exit(0)
+}
+
 var initialVideo: String? = nil
+var initialPrism: String? = nil
 if let idx = args.firstIndex(of: "--video"), idx + 1 < args.count {
     initialVideo = args[idx + 1]
+}
+if let idx = args.firstIndex(of: "--prism"), idx + 1 < args.count {
+    initialPrism = args[idx + 1]
 }
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let delegate = AppDelegate(initialVideoPath: initialVideo)
+let delegate = AppDelegate(initialVideoPath: initialVideo, initialPrismPath: initialPrism)
 app.delegate = delegate
 app.run()
