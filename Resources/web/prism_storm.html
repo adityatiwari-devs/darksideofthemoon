@@ -11,9 +11,23 @@ canvas{display:block;touch-action:none}
 #ui{position:fixed;left:0;right:0;bottom:0;padding:0 8px calc(14px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 button{font:13px system-ui,sans-serif;color:var(--fg);background:var(--bg);border:1px solid #444;border-radius:99px;padding:8px 14px}
 body.wallpaper #ui{display:none}
+#song-pill{
+  position:fixed;left:50%;transform:translateX(-50%);bottom:96px;
+  display:none;align-items:center;gap:8px;
+  padding:8px 20px;border-radius:999px;
+  background:rgba(10,12,18,0.72);
+  border:1px solid rgba(255,255,255,0.16);
+  color:rgba(255,255,255,0.92);
+  font:600 13.5px -apple-system,BlinkMacSystemFont,"SF Pro Text","Kohinoor Devanagari",sans-serif;
+  letter-spacing:0.1px;white-space:nowrap;
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  pointer-events:none;z-index:20;
+}
+#song-pill.show{display:inline-flex}
 </style>
 </head>
 <body>
+<div id="song-pill"></div>
 <div id="ui"><button id="r">Replay</button><button id="s">Storm sound: off</button><button id="p">Rain: auto</button><button id="m">Rainbow: cinematic</button></div>
 <script src="vendor/three.min.js"></script>
 <script src="vendor/OrbitControls.js"></script>
@@ -25,10 +39,10 @@ body.wallpaper #ui{display:none}
 <script src="vendor/UnrealBloomPass.js"></script>
 <script src="vendor/Reflector.js"></script>
 <script>
-if (location.search.includes('wallpaper=1')) document.body.classList.add('wallpaper');
+if (window.__WALLPAPER_MODE || location.search.includes('wallpaper=1')) document.body.classList.add('wallpaper');
 
 const T=THREE,V=(x,y,z=0)=>new T.Vector3(x,y,z),$=id=>document.getElementById(id);
-const R=new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:location.search.includes('record=1')});
+const R=new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:Boolean(window.__RECORD_MODE) || location.search.includes('record=1')});
 R.setPixelRatio(Math.min(devicePixelRatio,2));document.body.prepend(R.domElement);
 const scene=new T.Scene();scene.background=new T.Color(0);
 const cam=new T.PerspectiveCamera(36,1,.1,100);
@@ -686,7 +700,20 @@ $('m').onclick = () => { cine = !cine; rainbow(); whiteBeam(); $('m').textConten
 
 window.setSafeInsets = function(top, bottom, left, right) {
   safeInsets = { top, bottom, left, right };
+  const pill = document.getElementById('song-pill');
+  if (pill) pill.style.bottom = Math.max(bottom + 14, 86) + 'px';
   if (lyricState.words.length > 0) layoutPhraseWords(lyricState.words);
+};
+
+window.setTrackInfo = function(text, visible) {
+  const pill = document.getElementById('song-pill');
+  if (!pill) return;
+  if (visible && text && text.trim().length > 0) {
+    pill.textContent = text;
+    pill.classList.add('show');
+  } else {
+    pill.classList.remove('show');
+  }
 };
 
 window.setLyricsEnabled = function(enabled) {
@@ -751,13 +778,18 @@ window.updateLyricState = function(payload) {
   }
 };
 
-// Main render loop (always paints first frame so canvas is never black, then idles at 0% GPU when paused!)
+// Main render loop (rAF + timer fallback so macOS desktop-level WKWebView NEVER stalls on frame 0!)
 let prevFrameMs = performance.now();
+let lastRenderWallMs = 0;
 let hasRenderedFirstFrame = false;
+window.__frameCount = 0;
 function renderFrame(now) {
-  animHandle = requestAnimationFrame(renderFrame);
   if (isPaused && hasRenderedFirstFrame) return;
+  // Avoid double-rendering if both rAF and timer fire in the same ~12ms slice
+  if (hasRenderedFirstFrame && (now - lastRenderWallMs) < 12) return;
+  lastRenderWallMs = now;
   hasRenderedFirstFrame = true;
+  window.__frameCount++;
 
   const dt = Math.min(0.05, Math.max(0.001, (now - prevFrameMs) / 1000));
   prevFrameMs = now;
@@ -817,7 +849,16 @@ function renderFrame(now) {
 
   comp.render();
 }
-requestAnimationFrame(renderFrame);
+function rafLoop(now) {
+  animHandle = requestAnimationFrame(rafLoop);
+  renderFrame(now);
+}
+// Paint first frame immediately, then run rAF + 60fps fallback timer for desktop-level WKWebView
+renderFrame(performance.now());
+requestAnimationFrame(rafLoop);
+setInterval(() => {
+  if (!isPaused) renderFrame(performance.now());
+}, 16);
 </script>
 </body>
 </html>

@@ -12,35 +12,35 @@ final class StormPrismWebView: NSView, WKNavigationDelegate {
     private let recordMode: Bool
 
     init(frame: NSRect, webDirURL: URL, recordMode: Bool = false) {
-        self.webDirURL = webDirURL
+        self.webDirURL = webDirURL.standardizedFileURL
         self.recordMode = recordMode
 
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
         config.suppressesIncrementalRendering = false
 
+        // Inject wallpaper/record flags cleanly at document start (avoids query strings on file:// URLs)
+        let flagJS = "window.__WALLPAPER_MODE = true; window.__RECORD_MODE = \(recordMode ? "true" : "false");"
+        let flagScript = WKUserScript(source: flagJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        config.userContentController.addUserScript(flagScript)
+
         self.webView = WKWebView(frame: NSRect(origin: .zero, size: frame.size), configuration: config)
         super.init(frame: frame)
 
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
-
         webView.autoresizingMask = [.width, .height]
         webView.navigationDelegate = self
-        webView.setValue(false, forKey: "drawsBackground")
         addSubview(webView)
-
-        loadScene()
     }
 
-    private func loadScene() {
+    func loadScene() {
         isLoaded = false
-        let htmlURL = webDirURL.appendingPathComponent("prism_storm.html")
-        var comps = URLComponents(url: htmlURL, resolvingAgainstBaseURL: false)!
-        comps.query = recordMode ? "wallpaper=1&record=1" : "wallpaper=1"
-        if let finalURL = comps.url {
-            webView.loadFileURL(finalURL, allowingReadAccessTo: webDirURL)
+        let htmlURL = webDirURL.appendingPathComponent("prism_storm.html").standardizedFileURL
+        guard htmlURL.isFileURL, webDirURL.isFileURL,
+              FileManager.default.fileExists(atPath: htmlURL.path) else {
+            NSLog("StormPrismWebView: missing htmlURL at %@", htmlURL.path)
+            return
         }
+        webView.loadFileURL(htmlURL, allowingReadAccessTo: webDirURL)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -52,6 +52,24 @@ final class StormPrismWebView: NSView, WKNavigationDelegate {
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
         pendingScripts.removeAll()
+
+        // Verify live WebGL rendering health after startup
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak webView] in
+            webView?.evaluateJavaScript("(window.__frameCount || 0) + '|' + window.innerWidth + 'x' + window.innerHeight + '|paused=' + isPaused") { res, err in
+                let msg = "StormPrismWebView didFinish health: res=\(String(describing: res)) err=\(String(describing: err))\n"
+                if let data = msg.data(using: .utf8) {
+                    try? data.write(to: URL(fileURLWithPath: "/tmp/livevideowallpaper_health.log"))
+                }
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        NSLog("StormPrismWebView didFail: %@", error.localizedDescription)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        NSLog("StormPrismWebView didFailProvisionalNavigation: %@", error.localizedDescription)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -98,5 +116,12 @@ final class StormPrismWebView: NSView, WKNavigationDelegate {
 
     func updateLyrics(jsonPayload: String) {
         runJS("window.updateLyricState && window.updateLyricState(\(jsonPayload));")
+    }
+
+    func updateTrackInfo(_ text: String, visible: Bool) {
+        if let data = try? JSONEncoder().encode(text),
+           let quoted = String(data: data, encoding: .utf8) {
+            runJS("window.setTrackInfo && window.setTrackInfo(\(quoted), \(visible ? "true" : "false"));")
+        }
     }
 }

@@ -1191,8 +1191,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self, self.useStormWebMode else { return }
             for sv in self.stormViews {
                 sv.updateLyrics(jsonPayload: json)
+                sv.updateTrackInfo(trackInfo, visible: visible && self.lyricsEnabled)
             }
-            // Keep clean unbloomed Spotify pill inside visibleFrame (no 2D lyrics duplicate)
             for info in self.songInfoViews {
                 info.update(text: trackInfo, visible: visible && self.lyricsEnabled)
                 info.updateLyric("", visible: false)
@@ -1425,6 +1425,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.isReleasedWhenClosed = false
             window.setFrame(frame, display: false)
 
+            if useStormWebMode, let webDir = webDirURL {
+                // Direct non-layer-backed WKWebView contentView; briefly attach at .normal (alpha 0.01) so
+                // macOS WebKit attaches its GPU WebGL IOSurface before dropping to .desktopWindow level!
+                let stormView = StormPrismWebView(frame: NSRect(origin: .zero, size: frame.size), webDirURL: webDir)
+                stormView.autoresizingMask = [.width, .height]
+                stormView.setSafeInsets(insets)
+                stormView.setLyricsEnabled(lyricsEnabled)
+                stormView.setPaused(isPaused || isDesktopCovered)
+                stormViews.append(stormView)
+
+                window.alphaValue = 0.01
+                window.level = .normal
+                window.contentView = stormView
+                window.orderFrontRegardless()
+                stormView.loadScene()
+                windows.append(window)
+
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak window] in
+                    guard let win = window else { return }
+                    win.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
+                    win.alphaValue = 1.0
+                    win.orderFrontRegardless()
+                }
+                continue
+            }
+
             let root = ShakeableDesktopView(frame: NSRect(origin: .zero, size: frame.size))
             root.autoresizingMask = [.width, .height]
 
@@ -1432,15 +1458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lightningView.autoresizingMask = [.width, .height]
             lightningView.theme = neonTheme
 
-            if useStormWebMode, let webDir = webDirURL {
-                let stormView = StormPrismWebView(frame: root.bounds, webDirURL: webDir)
-                stormView.autoresizingMask = [.width, .height]
-                stormView.setSafeInsets(insets)
-                stormView.setLyricsEnabled(lyricsEnabled)
-                stormView.setPaused(isPaused || isDesktopCovered)
-                root.addSubview(stormView)
-                stormViews.append(stormView)
-            } else if use3DPrismMode, let glb = prismGLBURL {
+            if use3DPrismMode, let glb = prismGLBURL {
                 let padX = root.bounds.width * 0.035
                 let padY = root.bounds.height * 0.035
                 let prismView = PrismSceneView(frame: root.bounds.insetBy(dx: -padX, dy: -padY), glbURL: glb)
@@ -1893,6 +1911,7 @@ if let idx = args.firstIndex(of: "--record-storm-demo"), idx + 2 < args.count {
 
     win.contentView = root
     win.makeKeyAndOrderFront(nil)
+    storm.loadScene()
 
     // Scripted bilingual demo: Part 1 = Hindi (Devanagari), Part 2 = English, with lightning strike!
     struct DemoPhrase {
