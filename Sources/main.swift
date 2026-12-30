@@ -47,8 +47,13 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
     private var avgEnergy: Float = 0.002
     private var lastBeatTime: CFTimeInterval = 0
 
-    func start() {
+    func start(allowPrompt: Bool = false) {
         guard !isRunning else { return }
+        // Never trigger the macOS Screen Recording popup unless the user explicitly requested it
+        if !allowPrompt && !CGPreflightScreenCaptureAccess() {
+            hasLiveAudio = false
+            return
+        }
         isRunning = true
         Task {
             do {
@@ -1227,6 +1232,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(shakeItem)
         self.shakeMenuItem = shakeItem
 
+        let audioPermItem = NSMenuItem(title: "Enable Live Bass Audio…", action: #selector(requestBassAudioPermission), keyEquivalent: "")
+        audioPermItem.target = self
+        menu.addItem(audioPermItem)
+
         let lyrItem = NSMenuItem(title: "Dynamic Neon Lyrics", action: #selector(toggleLyrics), keyEquivalent: "l")
         lyrItem.target = self
         menu.addItem(lyrItem)
@@ -1316,6 +1325,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         defaults.set(beatShakeEnabled, forKey: "beatShakeEnabled")
         if beatShakeEnabled { beatDetector.start() } else { beatDetector.stop() }
         updateMenuStates()
+    }
+
+    @objc private func requestBassAudioPermission() {
+        beatDetector.start(allowPrompt: true)
     }
 
     @objc private func toggleLyrics() {

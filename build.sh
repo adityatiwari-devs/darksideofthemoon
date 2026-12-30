@@ -22,4 +22,6 @@ swiftc -O \
   "$SCRIPT_DIR/Sources/main.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
+codesign --force --deep --sign - --identifier "com.livevideowallpaper.app" "$APP_BUNDLE" 2>/dev/null || true
+
 echo "Built successfully: $APP_BUNDLE"
