@@ -1,0 +1,821 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Prism in the Storm</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{color-scheme:dark;--bg:#000;--fg:#ccc}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg)}
+canvas{display:block;touch-action:none}
+#ui{position:fixed;left:0;right:0;bottom:0;padding:0 8px calc(14px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+button{font:13px system-ui,sans-serif;color:var(--fg);background:var(--bg);border:1px solid #444;border-radius:99px;padding:8px 14px}
+body.wallpaper #ui{display:none}
+</style>
+</head>
+<body>
+<div id="ui"><button id="r">Replay</button><button id="s">Storm sound: off</button><button id="p">Rain: auto</button><button id="m">Rainbow: cinematic</button></div>
+<script src="vendor/three.min.js"></script>
+<script src="vendor/OrbitControls.js"></script>
+<script src="vendor/CopyShader.js"></script>
+<script src="vendor/LuminosityHighPassShader.js"></script>
+<script src="vendor/EffectComposer.js"></script>
+<script src="vendor/RenderPass.js"></script>
+<script src="vendor/ShaderPass.js"></script>
+<script src="vendor/UnrealBloomPass.js"></script>
+<script src="vendor/Reflector.js"></script>
+<script>
+if (location.search.includes('wallpaper=1')) document.body.classList.add('wallpaper');
+
+const T=THREE,V=(x,y,z=0)=>new T.Vector3(x,y,z),$=id=>document.getElementById(id);
+const R=new T.WebGLRenderer({antialias:true,preserveDrawingBuffer:location.search.includes('record=1')});
+R.setPixelRatio(Math.min(devicePixelRatio,2));document.body.prepend(R.domElement);
+const scene=new T.Scene();scene.background=new T.Color(0);
+const cam=new T.PerspectiveCamera(36,1,.1,100);
+const ctl=new T.OrbitControls(cam,R.domElement);ctl.target.set(0,1.5,0);ctl.enableDamping=true;ctl.enablePan=false;ctl.maxPolarAngle=1.6;ctl.minDistance=7;ctl.maxDistance=30;
+const sun=new T.DirectionalLight(0xffffff,1.1);sun.position.set(-8,3,1);scene.add(sun);scene.add(new T.AmbientLight(0xffffff,.07));
+
+// ---- glass pyramid (UNCHANGED) ----
+const S=4,H=S*Math.sqrt(3)/2,A=V(0,H),C=[V(-2,0,2),V(2,0,2),V(2,0,-2),V(-2,0,-2)];
+const poly=(pts,color,opacity,order,add)=>{const g=new T.BufferGeometry().setFromPoints(pts);const m=new T.Mesh(g,new T.MeshBasicMaterial({color,transparent:true,opacity,side:2,depthWrite:false,blending:add?T.AdditiveBlending:T.NormalBlending}));m.renderOrder=order;scene.add(m);return m};
+C.forEach((c,k)=>poly([c,C[(k+1)%4],A],[0x8899aa,0x99aabb,0x445566,0x223344][k],.06,3));
+poly([V(-.45,2.6,.5),V(-.3,2.8,.3),V(-1.15,1,1.15),V(-1.35,.8,1.33)],0xaabbcc,0,4,true);
+[[[-.5,2.45,.52],[-1.2,1.05,1.22],[-.98,1.05,1.22]],[[.25,2.9,.28],[.95,1.55,.98],[.75,1.6,.95]],[[-1.4,.55,1.45],[1.4,.55,1.45],[1.25,.75,1.3]]].forEach(t=>poly(t.map(a=>V(...a)),0xbfd0e0,.09,4,true));
+function edge(a,b,o,w=.012){const d=b.clone().sub(a),m=new T.Mesh(new T.CylinderGeometry(w,w,d.length(),6),new T.MeshBasicMaterial({color:0xc8d0da,transparent:true,opacity:o,depthWrite:false}));
+ m.position.copy(a).addScaledVector(d,.5);m.quaternion.setFromUnitVectors(V(0,1),d.normalize());m.renderOrder=5;scene.add(m)}
+C.forEach((c,k)=>{edge(c,C[(k+1)%4],k<1?.45:.2);edge(c,A,k<2?.7:.25)});
+const W=C.map(c=>c.clone().multiplyScalar(.975).add(V(0,H*.025+.006)));W.forEach((c,k)=>edge(c,W[(k+1)%4],.5,.014));
+const I=C.map(c=>c.clone().multiplyScalar(.72).add(V(0,.25))),IA=V(0,H*.84);
+I.forEach((c,k)=>{edge(c,IA,.14,.006);edge(c,I[(k+1)%4],.14,.006)});
+
+// ---- light: same Snell + dispersion calculation (UNCHANGED) ----
+const NL=V(-Math.sqrt(3)/2,.5),NR=V(Math.sqrt(3)/2,.5);
+const n=nm=>{const l=(nm/1000)**2;return Math.sqrt(1+[[1.62153902,.0122241457],[.256287842,.0595736775],[1.64447552,147.468793]].reduce((s,[B,c])=>s+B*l/(l-c),0))};
+const refract=(d,N,a,b)=>{const r=a/b,c=-d.dot(N),k=1-r*r*(1-c*c);return d.clone().multiplyScalar(r).addScaledVector(N,r*c-Math.sqrt(k))};
+const P=V(-S/2*(1-1.9/H),1.9),a0=Math.asin(n(550)*.5)-Math.PI/6,din=V(Math.cos(a0),Math.sin(a0));
+function trace(w){const d=refract(din,NL,1,n(w)),Q=P.clone().addScaledVector(d,V(0,H).sub(P).dot(NR)/d.dot(NR));return[Q,refract(d,NR.clone().negate(),n(w),1)]}
+const ang=e=>Math.atan2(e.y,e.x),mid=ang(trace(550)[1]);
+let bands=[],cine=true;
+function halo(a,b,w,color,g){const d=b.clone().sub(a),m=new T.Mesh(new T.PlaneGeometry(d.length(),w),new T.ShaderMaterial({transparent:true,depthWrite:false,blending:T.AdditiveBlending,uniforms:{c:{value:new T.Color(color)},g:{value:g}},vertexShader:'varying vec2 u;void main(){u=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',fragmentShader:'uniform vec3 c;uniform float g;varying vec2 u;void main(){float y=(u.y-.5)*2.;gl_FragColor=vec4(c,(exp(-y*y*5.)-.0067)*g);}'}));
+ m.position.copy(a).addScaledVector(d,.5);m.rotation.z=Math.atan2(d.y,d.x);m.renderOrder=2;scene.add(m);return m}
+function rainbow(){bands.forEach(m=>{scene.remove(m);m.geometry.dispose()});bands=[];
+ const E=[...Array(8)].map((_,k)=>{const w=700-k*300/7,[Q,e]=trace(w),g=cine?-(6+k*15/7)*Math.PI/180:ang(e);
+  const q=Q.clone();q.y+=(.5-k/7)*(cine?.24:.07);return[q,q.clone().addScaledVector(V(Math.cos(g),Math.sin(g)),12)]});
+ [0xf03a30,0xff8c1a,0xffe62e,0x3fdc4a,0x22cfff,0x2f5cff,0x8a35f0].forEach((c,k)=>{const[a,b]=E[k],[d,e]=E[k+1];
+  bands.push(poly([P,a,d],c,.8,1),poly([a,b,e,a,e,d],c,.95,1));
+  const m=a.clone().lerp(d,.5),f=b.clone().lerp(e,.5);bands.push(halo(P,m,.22,c,.1),halo(m,f,k==0||k==6?.6:.3,c,.14))})}
+rainbow();
+let beam=[];
+function whiteBeam(){beam.forEach(m=>{scene.remove(m);m.geometry.dispose()});
+ const g=cine?15*Math.PI/180:a0,d=V(Math.cos(g),Math.sin(g)),perp=V(-d.y,d.x).multiplyScalar(.011),s=P.clone().addScaledVector(d,-12);
+ beam=[poly([s.clone().sub(perp),P.clone().sub(perp),P.clone().add(perp),s.clone().sub(perp),P.clone().add(perp),s.clone().add(perp)],0xf4f6ff,1,2),halo(s,P,.14,0xffffff,.5),halo(s,P,.5,0xbfd4ff,.15)]}
+whiteBeam();
+
+// ---- water over the moon (UNCHANGED) ----
+const U={t:{value:0},f:{value:0},fall:{value:0},wind:{value:.12},len:{value:.24},amt:{value:.6},swirl:{value:0},gust:{value:0},drift:{value:0}};
+const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,textureHeight:1024,clipBias:.003,shader:{
+ uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},t:{value:0},f:{value:0},amt:{value:.6},gust:{value:0}},
+ vertexShader:'uniform mat4 textureMatrix;varying vec4 r;varying vec3 w;void main(){r=textureMatrix*vec4(position,1.);w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}',
+ fragmentShader:`uniform sampler2D tDiffuse;uniform float t,f,amt,gust;varying vec4 r;varying vec3 w;
+ float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);}
+ void main(){vec2 p=w.xz,s=vec2(0.);float dist=length(cameraPosition-w);
+  float q=1.6,amp=.045,ang=.3;
+  for(int i=0;i<6;i++){vec2 d=vec2(cos(ang),sin(ang));s+=d*amp*cos(dot(d,p)*q+t*sqrt(q*4.)+2.*h(vec2(float(i))));q*=1.55;amp*=.78;ang+=2.4;}
+  vec2 g=p*2.2,c=floor(g);
+  for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){vec2 k=c+vec2(i,j);float age=fract(t*.9+h(k));
+   vec2 v=g-k-vec2(h(k+3.),h(k+7.));float d=length(v),x=d-age*.9;
+   s+=v/max(d,.001)*sin(x*38.)*exp(-x*x*90.)*(1.-age)*(1.-age)*.16*step(h(k+11.),amt);}
+  s*=(1.+abs(gust)*2.2)/(1.+dist*.035);
+  vec3 n=normalize(vec3(-s.x,1.,-s.y)),view=normalize(cameraPosition-w);
+  float fr=.04+.96*pow(1.-max(dot(n,view),0.),5.);
+  vec2 uv=r.xy/r.w+s*vec2(.12,.3);
+  vec3 ref=vec3(0.);for(int i=-2;i<=2;i++)ref+=texture2D(tDiffuse,uv+vec2(0.,float(i)*.004)).rgb*.2;
+  vec3 sky=vec3(.02,.03,.045)+vec3(.3,.36,.5)*f;
+  vec3 col=vec3(.002,.006,.01)+ref*min(1.,fr*2.+.22)+sky*fr*2.;
+  float glint=pow(max(dot(reflect(-view,n),normalize(vec3(-.3,.25,-1.))),0.),60.);
+  col+=vec3(.5,.6,.75)*glint*(.12+f);
+  gl_FragColor=vec4(mix(col,vec3(.012,.015,.02)+vec3(.1,.12,.18)*f,smoothstep(14.,50.,length(p))),1.);}`}});
+water.rotation.x=-Math.PI/2;water.position.y=H*.025;scene.add(water);
+
+// ---- storm clouds (UNCHANGED) ----
+scene.add(new T.Mesh(new T.SphereGeometry(75,48,32),new T.ShaderMaterial({uniforms:U,side:T.BackSide,depthWrite:false,
+ vertexShader:'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+ fragmentShader:`uniform float t,f,drift;varying vec3 d;
+ float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);}
+ float nz(vec2 p){vec2 i=floor(p),k=fract(p);k=k*k*(3.-2.*k);return mix(mix(h(i),h(i+vec2(1,0)),k.x),mix(h(i+vec2(0,1)),h(i+1.),k.x),k.y);}
+ void main(){vec2 p=d.xz/(abs(d.y)+.22)*1.7+vec2(drift,0.);float c=0.,a=.5;for(int i=0;i<5;i++){c+=a*nz(p);p*=2.1;a*=.5;}
+  float k=smoothstep(.35,.8,c);vec3 col=mix(vec3(.006,.008,.012),vec3(.05,.058,.072),k)*smoothstep(-.05,.3,d.y)+vec3(.008,.01,.014);
+  gl_FragColor=vec4(col+vec3(.3,.34,.48)*f*k,1.);}`})));
+
+// ---- wind streaks (UNCHANGED) ----
+const sp=[],su=[];for(let i=0;i<45;i++){const x=Math.random()*30,y=.25+Math.random()*4.5,z=Math.random()*14-8,L=1+Math.random()*2.5;
+ for(let j=0;j<16;j++)for(const k of[j,j+1]){sp.push(x+L*k/16,y+Math.sin(k*.4+i)*.09,z);su.push(k/16)}}
+const sg=new T.BufferGeometry();sg.setAttribute('position',new T.Float32BufferAttribute(sp,3));sg.setAttribute('u',new T.Float32BufferAttribute(su,1));
+const streaks=new T.LineSegments(sg,new T.ShaderMaterial({uniforms:U,transparent:true,depthWrite:false,
+ vertexShader:'uniform float drift;attribute float u;varying float v;void main(){vec3 q=position;q.x=mod(q.x+drift*60.,30.)-15.;v=u;gl_Position=projectionMatrix*modelViewMatrix*vec4(q,1.);}',
+ fragmentShader:'uniform float gust;varying float v;void main(){gl_FragColor=vec4(.6,.7,.85,sin(v*3.1416)*min(.3,abs(gust)*.8));}'}));
+streaks.frustumCulled=false;scene.add(streaks);
+
+// ---- rain (UNCHANGED) ----
+const N=2600,rp=new Float32Array(N*6),end=new Float32Array(N*2);
+for(let i=0;i<N;i++){const x=Math.random()*24-12,y=Math.random()*9,z=Math.random()*16-7;rp.set([x,y,z,x,y,z],i*6);end[i*2+1]=1}
+const rg=new T.BufferGeometry();rg.setAttribute('position',new T.BufferAttribute(rp,3));rg.setAttribute('e',new T.BufferAttribute(end,1));
+const rain=new T.Points(rg,new T.ShaderMaterial({uniforms:U,transparent:true,depthWrite:false,
+ vertexShader:'uniform float t,fall,wind,gust,len,amt,swirl;attribute float e;varying float w;void main(){vec3 q=position;float id=fract(sin(dot(position.xz,vec2(12.9898,78.233)))*43758.5);q.y=mod(q.y-fall,9.)+.09;q.x+=q.y*(wind+gust)+swirl*sin(q.y*1.3+t*2.+q.z);q.z+=swirl*cos(q.y*1.1+t*1.6+q.x*.5);w=atan(wind+gust);vec4 m=modelViewMatrix*vec4(q,1.);gl_Position=projectionMatrix*m;gl_PointSize=min(70.,(150.+len*420.)/-m.z)*step(id,amt*.24)*(1.-e)*(.7+fract(id*37.)*.6);}',
+ fragmentShader:'uniform float f;varying float w;void main(){vec2 p=gl_PointCoord-.5;float c=cos(w),s=sin(w);p=mat2(c,-s,s,c)*p;float y=p.y+.5;float wd=.02+.13*smoothstep(.1,.8,y)*sqrt(max(0.,1.-pow(max(0.,y-.8)/.18,2.)));float a=smoothstep(wd,wd*.4,abs(p.x))*smoothstep(0.,.45,y)*step(y,.98);float hi=exp(-dot(p-vec2(-.035,.24),p-vec2(-.035,.24))*900.);gl_FragColor=vec4(vec3(.55,.66,.8)+hi*.45+f*.4,a*(.4+hi*.5+f*.2));}'}));
+rain.frustumCulled=false;rain.renderOrder=6;scene.add(rain);
+
+// ---- lightning and thunder (UNCHANGED) ----
+const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let bolt=null,hit=-1e9,next=performance.now()+2500,audio=null;
+function makeBolt(){if(bolt){scene.remove(bolt);bolt.geometry.dispose()}
+ const pts=[];let q=V((Math.random()<.5?-1:1)*(2+Math.random()*13),11,-9-Math.random()*7);
+ while(q.y>.1){const n2=q.clone().add(V(Math.random()-.5,-.35-Math.random()*.35));pts.push(q,n2);
+  if(Math.random()<.15)pts.push(n2,n2.clone().add(V((Math.random()-.5)*1.8,-.7)));q=n2}
+ bolt=new T.LineSegments(new T.BufferGeometry().setFromPoints(pts),new T.LineBasicMaterial({color:0xdfe8ff,transparent:true}));scene.add(bolt)}
+function windSound(){const b=audio.createBuffer(1,audio.sampleRate*4,audio.sampleRate),d=b.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+ const src=audio.createBufferSource(),bp=audio.createBiquadFilter(),gain=audio.createGain();src.buffer=b;src.loop=true;bp.type='bandpass';bp.Q.value=.9;gain.gain.value=0;
+ src.connect(bp).connect(gain).connect(audio.destination);src.start();air={bp,gain}}
+function thunder(){if(!audio)return;const len=3.5,b=audio.createBuffer(1,audio.sampleRate*len,audio.sampleRate),d=b.getChannelData(0);let l=0;
+ for(let i=0;i<d.length;i++){const u=i/d.length;l=(l+.02*(Math.random()*2-1))/1.02;d[i]=l*3.5*Math.min(1,u*40)*(1-u)**2*(1+.5*Math.sin(u*37))}
+ const src=audio.createBufferSource(),lp=audio.createBiquadFilter();lp.type='lowpass';lp.frequency.value=420;src.buffer=b;src.connect(lp).connect(audio.destination);src.start(audio.currentTime+.4+Math.random())}
+$('s').onclick=()=>{if(audio){audio.close();audio=air=null}else{audio=new AudioContext();windSound();next=performance.now()+300}$('s').textContent='Storm sound: '+(audio?'on':'off')};
+const RAIN=[['drizzle',3.5,.03,.1,.25,0],['downpour',7,.08,.42,1,0],['wind from the left',5.5,.55,.34,.75,0],['wind from the right',5.5,-.55,.34,.75,0],['swirling gusts',4,.15,.2,.7,.45]];
+let air=null,speed=8,pick=-1,cur=0,last=performance.now(),since=last;
+$('p').onclick=()=>{pick=pick<RAIN.length-1?pick+1:-1;since=performance.now();$('p').textContent='Rain: '+(pick<0?'auto':RAIN[pick][0])};
+function storm(now){const dt=Math.min(.05,(now-last)/1000);last=now;
+ if(pick<0&&now-since>10000){cur=(cur+1)%RAIN.length;since=now}
+ const R2=RAIN[pick<0?cur:pick],k2=1-Math.exp(-dt*1.2);
+ ['wind','len','amt','swirl'].forEach((n,i)=>U[n].value+=(R2[i+2]-U[n].value)*k2);
+ speed+=(R2[1]-speed)*k2;U.fall.value=(U.fall.value+speed*dt)%9;water.material.uniforms.amt.value=U.amt.value;
+ const tt=now/1000,g=Math.max(0,Math.sin(tt*.43)+.6*Math.sin(tt*1.13+2)+.3*Math.sin(tt*2.9))/1.9,dir=U.wind.value<-.1?-1:1;
+ U.gust.value=dir*g*.45;water.material.uniforms.gust.value=U.gust.value;U.drift.value+=dt*dir*(.04+g*.14);
+ if(air){air.gain.gain.setTargetAtTime(.05+g*.22,audio.currentTime,.3);air.bp.frequency.setTargetAtTime(280+g*520,audio.currentTime,.3)}
+ U.t.value=now/1000%1000;const wu=water.material.uniforms;wu.t.value=U.t.value;wu.f.value=U.f.value;
+ if(now>next){hit=now;next=now+11000+Math.random()*10000;makeBolt();thunder()}
+ const a=now-hit,k=a<120?1:a>200&&a<380?.6:0,fl=calm?k*.25:k;
+ U.f.value=fl*.6;sun.intensity=1.1+fl*3;scene.background.setRGB(.035*fl,.045*fl,.075*fl);
+ if(bolt){bolt.visible=a<400;bolt.material.opacity=fl}}
+
+// ============================================================================
+// LIQUID GLASS RAINDROP LYRICS ENGINE (Rendered INSIDE EffectComposer!)
+// ============================================================================
+
+const PHRASE_PALETTE = [
+  [1.00, 0.28, 0.26], // Crimson Red
+  [0.32, 0.78, 1.00], // Ice Cyan-Blue
+  [1.00, 0.56, 0.22], // Warm Amber-Orange
+  [0.64, 0.44, 1.00], // Electric Violet
+  [0.34, 0.92, 0.48], // Emerald Green
+  [1.00, 0.85, 0.54]  // Champagne Gold
+];
+
+// High-DPI offscreen canvases for sharp text mask & smooth blurred bevel height-field
+const sharpCanvas = document.createElement('canvas');
+const heightCanvas = document.createElement('canvas');
+const sharpCtx = sharpCanvas.getContext('2d');
+const heightCtx = heightCanvas.getContext('2d');
+const sharpTex = new T.CanvasTexture(sharpCanvas);
+const heightTex = new T.CanvasTexture(heightCanvas);
+sharpTex.minFilter = T.LinearFilter; sharpTex.magFilter = T.LinearFilter;
+heightTex.minFilter = T.LinearFilter; heightTex.magFilter = T.LinearFilter;
+
+let safeInsets = { top: 44, bottom: 112, left: 24, right: 24 };
+let lyricState = {
+  enabled: true,
+  visible: false,
+  trackKey: '',
+  phraseId: -1,
+  colorIndex: 0,
+  words: [],          // [{ text, startTime, endTime }]
+  lineEnd: 0,
+  songPos: 0,
+  lastUpdatePerf: 0,
+  isPlaying: false,
+  fadeAlpha: 0,
+  phraseColor: PHRASE_PALETTE[0],
+  // Active layout lines: [{ words: [{ text, startTime, x, w }], y, totalW }]
+  lines: [],
+  boundsNorm: [0.2, 0.1, 0.8, 0.35], // [minX, minY, maxX, maxY] in UV space (0=bottom, 1=top)
+  needsCanvasRedraw: true
+};
+
+// Sliding water droplets state (gravity-driven droplets sliding over the lyric glass region)
+const MAX_DROPS = 16;
+const dropData = new Float32Array(MAX_DROPS * 4); // (u, v, radius, trailLen)
+const dropVel  = new Float32Array(MAX_DROPS);
+const dropPause = new Float32Array(MAX_DROPS);
+
+function initDrops() {
+  for (let i = 0; i < MAX_DROPS; i++) {
+    resetDrop(i, true);
+  }
+}
+
+function resetDrop(i, randomY) {
+  const b = lyricState.boundsNorm;
+  const padX = 0.04, padY = 0.03;
+  const minX = Math.max(0.08, b[0] - padX), maxX = Math.min(0.92, b[2] + padX);
+  const minY = Math.max(0.15, b[1] - padY), maxY = Math.min(0.92, b[3] + padY);
+  dropData[i * 4 + 0] = minX + Math.random() * Math.max(0.1, maxX - minX);
+  dropData[i * 4 + 1] = randomY ? (minY + Math.random() * Math.max(0.08, maxY - minY)) : maxY;
+  // First 7 are slightly larger slow-sliding droplets, rest are small clinging droplets
+  const isSlider = i < 7;
+  dropData[i * 4 + 2] = isSlider ? (0.0046 + Math.random() * 0.0038) : (0.0026 + Math.random() * 0.0026);
+  dropData[i * 4 + 3] = isSlider ? (0.014 + Math.random() * 0.020) : 0.0;
+  dropVel[i] = isSlider ? (0.011 + Math.random() * 0.019) : (0.0008 + Math.random() * 0.0018);
+  dropPause[i] = Math.random() * 2.5;
+}
+
+function stepDrops(dt) {
+  const b = lyricState.boundsNorm;
+  const minY = Math.max(0.12, b[1] - 0.06);
+  for (let i = 0; i < MAX_DROPS; i++) {
+    if (dropPause[i] > 0) {
+      dropPause[i] -= dt;
+      continue;
+    }
+    const speedJitter = 0.65 + 0.7 * Math.sin(U.t.value * 1.9 + i * 3.1);
+    dropData[i * 4 + 1] -= dropVel[i] * speedJitter * dt;
+    // Slight organic horizontal wobble as droplet slides down glass
+    dropData[i * 4 + 0] += Math.sin(U.t.value * 2.4 + i * 5.7) * 0.00018;
+    if (dropData[i * 4 + 1] < minY) {
+      resetDrop(i, false);
+    }
+  }
+}
+
+function isDevanagari(str) {
+  return /[\u0900-\u097F]/.test(str);
+}
+
+function layoutPhraseWords(words) {
+  const cw = sharpCanvas.width;
+  const ch = sharpCanvas.height;
+  if (!words || words.length === 0 || cw === 0 || ch === 0) {
+    lyricState.lines = [];
+    return;
+  }
+
+  const fullText = words.map(w => w.text).join(' ');
+  const hindi = isDevanagari(fullText);
+  const dpr = R.getPixelRatio();
+
+  // Bold rounded typography — scales gracefully for 1..4 short centered lines
+  // Strictly clears menu bar + notch (topPad) AND prism apex (~26.8% from top)!
+  const topPad = (Math.max(safeInsets.top, 40) + 14) * dpr;
+  const maxBottomY = ch * 0.242;
+  const safeBoxH = Math.max(80 * dpr, maxBottomY - topPad);
+
+  const basePx = Math.round(Math.min(Math.max(cw * 0.032, 32 * dpr), 58 * dpr));
+  let fontSize = words.length > 10 ? Math.round(basePx * 0.84) : basePx;
+
+  const makeFontSpec = (sz) => hindi
+    ? `700 ${sz}px "Kohinoor Devanagari", "Devanagari Sangam MN", "Noto Sans Devanagari", ui-rounded, sans-serif`
+    : `800 ${sz}px ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", system-ui, sans-serif`;
+
+  const wrapLines = (sz) => {
+    sharpCtx.font = makeFontSpec(sz);
+    const spW = sharpCtx.measureText(' ').width * (hindi ? 1.15 : 1.05);
+    const maxLineW = Math.min(cw * 0.48, 960 * dpr);
+    const targetPerLine = words.length <= 3 ? words.length : Math.ceil(words.length / Math.min(4, Math.max(2, Math.ceil(words.length / 3))));
+    const raw = [];
+    let cur = [], cwAcc = 0;
+    for (let i = 0; i < words.length; i++) {
+      const wObj = words[i];
+      const mw = sharpCtx.measureText(wObj.text).width;
+      const nextW = cur.length === 0 ? mw : (cwAcc + spW + mw);
+      if (cur.length > 0 && (nextW > maxLineW || (cur.length >= targetPerLine && raw.length < 3))) {
+        raw.push({ items: cur, width: cwAcc });
+        cur = [{ ...wObj, width: mw }];
+        cwAcc = mw;
+      } else {
+        cur.push({ ...wObj, width: mw });
+        cwAcc = nextW;
+      }
+    }
+    if (cur.length > 0) raw.push({ items: cur, width: cwAcc });
+    return { lines: raw.slice(0, 4), spaceW: spW };
+  };
+
+  let wrapped = wrapLines(fontSize);
+  let lineHeight = Math.round(fontSize * (hindi ? 1.32 : 1.14));
+  let totalH = wrapped.lines.length * lineHeight;
+
+  // Shrink slightly if a 2-4 line phrase would approach the prism apex!
+  if (totalH > safeBoxH * 0.94) {
+    const shrink = Math.max(0.62, (safeBoxH * 0.92) / totalH);
+    fontSize = Math.max(Math.round(22 * dpr), Math.round(fontSize * shrink));
+    wrapped = wrapLines(fontSize);
+    lineHeight = Math.round(fontSize * (hindi ? 1.32 : 1.14));
+    totalH = wrapped.lines.length * lineHeight;
+  }
+
+  const fontSpec = makeFontSpec(fontSize);
+  const { lines, spaceW } = wrapped;
+  const startY = topPad + Math.max(0, (safeBoxH - totalH) * 0.45) + fontSize * 0.86;
+
+  let minX = cw, maxX = 0, minY = ch, maxY = 0;
+  const positioned = [];
+
+  for (let li = 0; li < lines.length; li++) {
+    const ln = lines[li];
+    const y = startY + li * lineHeight;
+    let x = (cw - ln.width) * 0.5;
+    const outWords = [];
+    for (let wi = 0; wi < ln.items.length; wi++) {
+      const it = ln.items[wi];
+      outWords.push({ ...it, x, y, cx: x + it.width * 0.5, cy: y - fontSize * 0.32 });
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x + it.width);
+      minY = Math.min(minY, y - fontSize * 1.05);
+      maxY = Math.max(maxY, y + fontSize * 0.35);
+      x += it.width + spaceW;
+    }
+    positioned.push({ words: outWords, y });
+  }
+
+  lyricState.fontSpec = fontSpec;
+  lyricState.fontSize = fontSize;
+  lyricState.lines = positioned;
+
+  // Convert canvas bounds (Y-down) to WebGL UV bounds (Y-up)
+  lyricState.boundsNorm = [
+    Math.max(0.05, minX / cw),
+    Math.max(0.15, 1.0 - maxY / ch),
+    Math.min(0.95, maxX / cw),
+    Math.min(0.95, 1.0 - minY / ch)
+  ];
+  initDrops();
+}
+
+function renderLyricsCanvases(nowPerf) {
+  const cw = sharpCanvas.width;
+  const ch = sharpCanvas.height;
+  sharpCtx.clearRect(0, 0, cw, ch);
+  heightCtx.clearRect(0, 0, cw, ch);
+
+  if (!lyricState.enabled || lyricState.fadeAlpha <= 0.004 || lyricState.lines.length === 0) {
+    sharpTex.needsUpdate = true;
+    heightTex.needsUpdate = true;
+    return;
+  }
+
+  // Smoothly advance song position between Swift 0.25s polls so word arrivals are buttery 60 FPS!
+  const elapsedSincePoll = lyricState.isPlaying ? Math.min(Math.max((nowPerf - lyricState.lastUpdatePerf) / 1000, 0), 0.6) : 0;
+  const songNow = lyricState.songPos + elapsedSincePoll;
+
+  const dpr = R.getPixelRatio();
+  sharpCtx.save();
+  sharpCtx.font = lyricState.fontSpec;
+  sharpCtx.textBaseline = 'alphabetic';
+
+  heightCtx.save();
+  heightCtx.font = lyricState.fontSpec;
+  heightCtx.textBaseline = 'alphabetic';
+
+  for (let li = 0; li < lyricState.lines.length; li++) {
+    const ln = lyricState.lines[li];
+    for (let wi = 0; wi < ln.words.length; wi++) {
+      const w = ln.words[wi];
+      const dt = songNow - w.startTime;
+      if (dt < 0) continue;
+
+      // ~210ms word arrival: quick fade + slight scale-up (0.85 -> 1.0) + WebKit-native sharpening blur
+      const u = Math.min(1.0, dt / 0.21);
+      const ease = 1.0 - Math.pow(1.0 - u, 3.0);
+      const alpha = ease * lyricState.fadeAlpha;
+      const scale = 0.85 + 0.15 * ease;
+      const arrivalBlur = (1.0 - ease) * 14.0 * dpr;
+
+      // 1. Sharp text mask (uses WebKit-native shadowBlur during arrival to sharpen cleanly into focus!)
+      sharpCtx.save();
+      sharpCtx.globalAlpha = alpha;
+      sharpCtx.translate(w.cx, w.cy);
+      sharpCtx.scale(scale, scale);
+      if (arrivalBlur > 0.6) {
+        sharpCtx.shadowColor = '#ffffff';
+        sharpCtx.shadowBlur = arrivalBlur;
+        sharpCtx.fillStyle = `rgba(255,255,255,${(0.35 + 0.65 * ease).toFixed(2)})`;
+      } else {
+        sharpCtx.shadowBlur = 0;
+        sharpCtx.fillStyle = '#ffffff';
+      }
+      // Render whole intact word (never splits Devanagari vowel marks or conjuncts!)
+      sharpCtx.fillText(w.text, w.x - w.cx, w.y - w.cy);
+      sharpCtx.restore();
+
+      // 2. Smooth rounded bevel height-field mask (100% WebKit-native shadowBlur!)
+      heightCtx.save();
+      heightCtx.globalAlpha = alpha;
+      heightCtx.translate(w.cx, w.cy);
+      heightCtx.scale(scale, scale);
+      heightCtx.shadowColor = '#ffffff';
+      heightCtx.shadowBlur = (11.0 * dpr) + arrivalBlur * 0.5;
+      heightCtx.fillStyle = '#ffffff';
+      heightCtx.fillText(w.text, w.x - w.cx, w.y - w.cy);
+      heightCtx.restore();
+    }
+  }
+  sharpCtx.restore();
+  heightCtx.restore();
+
+  sharpTex.needsUpdate = true;
+  heightTex.needsUpdate = true;
+}
+
+// ---- Liquid Glass + Raindrops Post-Processing ShaderPass (Inside EffectComposer!) ----
+const LiquidGlassShader = {
+  uniforms: {
+    tDiffuse:     { value: null },
+    tSharp:       { value: sharpTex },
+    tHeight:      { value: heightTex },
+    uResolution:  { value: new T.Vector2(1920, 1080) },
+    uTime:        { value: 0 },
+    uFlash:       { value: 0 },
+    uPhraseColor: { value: new T.Color(1.0, 0.28, 0.26) },
+    uActiveAlpha: { value: 0 },
+    uBounds:      { value: new T.Vector4(0.2, 0.6, 0.8, 0.9) },
+    uDrops:       { value: Array.from({ length: MAX_DROPS }, () => new T.Vector4(0, 0, 0.005, 0)) }
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform sampler2D tSharp;
+    uniform sampler2D tHeight;
+    uniform vec2 uResolution;
+    uniform float uTime;
+    uniform float uFlash;
+    uniform vec3 uPhraseColor;
+    uniform float uActiveAlpha;
+    uniform vec4 uBounds;
+    uniform vec4 uDrops[${MAX_DROPS}];
+    varying vec2 vUv;
+
+    float hash12(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+
+    void main() {
+      vec4 sceneCol = texture2D(tDiffuse, vUv);
+      if (uActiveAlpha <= 0.004) {
+        gl_FragColor = sceneCol;
+        return;
+      }
+
+      // Fast early-out outside padded lyric region for smooth Retina 60 FPS performance!
+      if (vUv.x < uBounds.x - 0.12 || vUv.x > uBounds.z + 0.12 ||
+          vUv.y < uBounds.y - 0.14 || vUv.y > uBounds.w + 0.12) {
+        gl_FragColor = sceneCol;
+        return;
+      }
+
+      float aspect = uResolution.x / max(uResolution.y, 1.0);
+      vec2 texel = 1.0 / max(uResolution, vec2(1.0));
+
+      // ---- 1. Water Droplets Field (Clinging micro-droplets + slow gravity-sliding drops!) ----
+      vec2 dropRefract = vec2(0.0);
+      float dropSpec = 0.0;
+      float dropRim  = 0.0;
+      float dropDark = 0.0;
+      float dropMask = 0.0;
+
+      // Check local proximity to text so droplets cling naturally on & around letters
+      float nearText = texture2D(tHeight, vUv).a;
+      float wideHalo = (
+        texture2D(tHeight, vUv + vec2( 0.012,  0.012)).a +
+        texture2D(tHeight, vUv + vec2(-0.012,  0.012)).a +
+        texture2D(tHeight, vUv + vec2( 0.012, -0.012)).a +
+        texture2D(tHeight, vUv + vec2(-0.012, -0.012)).a
+      ) * 0.25;
+      float dropletZone = smoothstep(0.01, 0.22, max(nearText, wideHalo));
+
+      // Layer A: Procedural beaded condensation micro-droplets on & around letter strokes
+      if (dropletZone > 0.01) {
+        vec2 gridUV = vec2(vUv.x * aspect, vUv.y) * 58.0;
+        vec2 cell = floor(gridUV);
+        vec2 f = fract(gridUV) - 0.5;
+        float r1 = hash12(cell);
+        if (r1 > 0.42) {
+          vec2 off = (vec2(hash12(cell + 13.1), hash12(cell + 29.7)) - 0.5) * 0.55;
+          vec2 dv = f - off;
+          // Slightly vertically elongated tear-shaped droplet
+          dv.y *= 0.84;
+          float r = 0.14 + 0.17 * hash12(cell + 47.3);
+          float d = length(dv);
+          if (d < r) {
+            float z = sqrt(max(0.0, r * r - d * d)) / r;
+            vec3 dn = normalize(vec3(dv.x / r, dv.y / r, z * 0.85));
+            float w = smoothstep(r, r * 0.65, d) * dropletZone * uActiveAlpha;
+            dropRefract -= dn.xy * 0.0042 * w;
+            vec3 L = normalize(vec3(-0.55, 0.72, 0.45));
+            dropSpec += pow(max(dot(dn, L), 0.0), 22.0) * 1.15 * w;
+            dropRim  += pow(1.0 - max(dn.z, 0.0), 2.5) * 0.55 * w;
+            dropDark += smoothstep(0.2, 0.9, -dot(dn.xy, L.xy)) * 0.30 * w;
+            dropMask = max(dropMask, w);
+          }
+        }
+      }
+
+      // Layer B: Larger gravity-sliding & dripping water droplets (magnify & bend text + background!)
+      for (int i = 0; i < ${MAX_DROPS}; i++) {
+        vec4 dr = uDrops[i];
+        vec2 diff = vUv - dr.xy;
+        diff.x *= aspect;
+        // Elongated vertical teardrop shape for sliding drops
+        vec2 td = vec2(diff.x, diff.y * 0.76);
+        float rad = dr.z;
+        float dist = length(td);
+        if (dist < rad) {
+          float z = sqrt(max(0.0, rad * rad - dist * dist)) / max(rad, 0.0001);
+          vec3 dn = normalize(vec3(td.x / rad, td.y / rad, z * 0.75));
+          float w = smoothstep(rad, rad * 0.6, dist) * (0.35 + 0.65 * dropletZone) * uActiveAlpha;
+          // Spherical lens magnification + refraction bending both text & background
+          dropRefract -= dn.xy * 0.0095 * w;
+          vec3 L = normalize(vec3(-0.55, 0.72, 0.45));
+          dropSpec += pow(max(dot(dn, L), 0.0), 28.0) * 1.45 * w;
+          dropRim  += pow(1.0 - max(dn.z, 0.0), 2.2) * 0.72 * w;
+          dropDark += smoothstep(0.15, 0.85, -dot(dn.xy, L.xy)) * 0.38 * w;
+          dropMask = max(dropMask, w);
+        } else if (dr.w > 0.001 && diff.y > 0.0 && diff.y < dr.w && abs(diff.x) < rad * 0.36) {
+          // Subtle wet sliding trail left behind a dripping droplet
+          float trailFade = (1.0 - diff.y / dr.w) * (1.0 - abs(diff.x) / (rad * 0.36));
+          dropRefract.x -= (diff.x / max(rad, 0.001)) * 0.0016 * trailFade * dropletZone * uActiveAlpha;
+          dropSpec += 0.14 * trailFade * dropletZone * uActiveAlpha;
+        }
+      }
+
+      // ---- 2. Sample Text Mask through Droplet Lens (gentle magnification so letter strokes stay 100% crisp!) ----
+      vec2 textUv = clamp(vUv + dropRefract * 0.30, 0.0, 1.0);
+      float maskSharp  = texture2D(tSharp,  textUv).a;
+      float maskHeight = texture2D(tHeight, textUv).a;
+
+      // ---- 3. Derive Two-Scale 3D Liquid Glass Surface Normals from Text Height-Field ----
+      // Wide gradient gives convex liquid-dome curvature across strokes; fine gradient gives crisp bevel rim!
+      vec2 stepFine = texel * 2.2;
+      vec2 stepWide = texel * 6.5;
+      float hL = texture2D(tHeight, textUv - vec2(stepFine.x, 0.0)).a;
+      float hR = texture2D(tHeight, textUv + vec2(stepFine.x, 0.0)).a;
+      float hD = texture2D(tHeight, textUv - vec2(0.0, stepFine.y)).a;
+      float hU = texture2D(tHeight, textUv + vec2(0.0, stepFine.y)).a;
+      float wL = texture2D(tHeight, textUv - vec2(stepWide.x, 0.0)).a;
+      float wR = texture2D(tHeight, textUv + vec2(stepWide.x, 0.0)).a;
+      float wD = texture2D(tHeight, textUv - vec2(0.0, stepWide.y)).a;
+      float wU = texture2D(tHeight, textUv + vec2(0.0, stepWide.y)).a;
+      vec2 grad = vec2(hR - hL, hU - hD) * 0.62 + vec2(wR - wL, wU - wD) * 0.38;
+      vec3 glassN = normalize(vec3(-grad.x * 3.2, -grad.y * 3.2, 0.52));
+
+      // ---- 4. Clamped Scene Refraction + Subtle RGB Chromatic Fringing through Liquid Glass ----
+      // Limit distortion inside letter strokes so Hindi & English letters stay effortless to read!
+      vec2 glassOffset = clamp(glassN.xy * 0.011, vec2(-0.009), vec2(0.009));
+      vec2 totalRefract = glassOffset * maskSharp + dropRefract;
+      vec2 fringe = glassN.xy * 0.0024 * maskSharp;
+
+      vec3 refractedScene = vec3(
+        texture2D(tDiffuse, clamp(vUv + totalRefract + fringe, 0.0, 1.0)).r,
+        texture2D(tDiffuse, clamp(vUv + totalRefract,          0.0, 1.0)).g,
+        texture2D(tDiffuse, clamp(vUv + totalRefract - fringe, 0.0, 1.0)).b
+      );
+
+      // ---- 5. Beam & Rainbow Light Pickup (letters absorb nearby & rising prism beam/rainbow colours!) ----
+      vec3 nearbyLight = (
+        texture2D(tDiffuse, clamp(vUv + vec2( 0.035,  0.00), 0.0, 1.0)).rgb +
+        texture2D(tDiffuse, clamp(vUv + vec2(-0.035,  0.00), 0.0, 1.0)).rgb +
+        texture2D(tDiffuse, clamp(vUv + vec2( 0.00,  -0.06), 0.0, 1.0)).rgb +
+        texture2D(tDiffuse, clamp(vUv + vec2( 0.04,  -0.14), 0.0, 1.0)).rgb * 0.65 +
+        refractedScene
+      ) * 0.22;
+      float beamEnergy = clamp(max(nearbyLight.r, max(nearbyLight.g, nearbyLight.b)) * 1.55, 0.0, 1.0);
+
+      // ---- 6. Apple Liquid Glass Optical Shading + Vibrant Translucent Body + Lightning Edge Flash ----
+      float fresnel = pow(clamp(1.0 - glassN.z, 0.0, 1.0), 1.45);
+      vec3 keyDir = normalize(vec3(-0.42, 0.78, 0.46));
+      float spec = pow(max(dot(glassN, keyDir), 0.0), 16.0);
+      // Subtle top-lit liquid-glass dome highlight inside each stroke so letters look plump & luminous
+      float domeLight = clamp(0.5 + 0.5 * glassN.y, 0.0, 1.0);
+
+      // Soft matching outer glow around the phrase (never washes out the sharp letter shapes!)
+      float outerGlowMask = max(0.0, maskHeight - maskSharp * 0.62);
+      vec3 glowTint = mix(uPhraseColor, nearbyLight * 1.35 + uPhraseColor * 0.45, beamEnergy * 0.55);
+      vec3 softGlow = glowTint * outerGlowMask * (0.58 + beamEnergy * 0.35 + uFlash * 0.28);
+
+      // Letter body: vibrant translucent Liquid Glass tint + refracted live scene + bright rim + specular
+      vec3 letterTint = mix(uPhraseColor, uPhraseColor * 0.60 + nearbyLight * 1.15, beamEnergy * 0.65);
+      vec3 coreFill = letterTint * (0.68 + 0.26 * domeLight + beamEnergy * 0.32);
+      vec3 glassBody = refractedScene * (0.52 + 0.26 * (1.0 - fresnel))
+                     + coreFill
+                     + mix(letterTint * 0.35 + vec3(0.68), vec3(0.96, 0.98, 1.0), 0.65) * (fresnel * (0.64 + uFlash * 1.15))
+                     + vec3(1.0, 0.99, 1.0) * (spec * 0.62);
+
+      // Slight dark edge contrast inside droplets so water beads look tactile & 3D
+      glassBody *= (1.0 - dropDark * 0.28);
+
+      // Composite: background (refracted by droplets outside letters too!) + soft phrase glow + liquid glass letters + raindrop glints
+      vec3 bgWithDrops = mix(sceneCol.rgb, refractedScene * (1.0 - dropDark * 0.22), dropMask * 0.90);
+      vec3 outCol = bgWithDrops + softGlow;
+      outCol = mix(outCol, glassBody, clamp(maskSharp * 0.95, 0.0, 1.0));
+
+      // Crisp specular pinpoint highlights & lightning glints on water droplets
+      vec3 dropGlowCol = mix(vec3(0.90, 0.96, 1.0), glowTint * 0.5 + vec3(0.55), 0.42);
+      outCol += dropGlowCol * (dropSpec * (0.95 + uFlash * 0.95) + dropRim * (0.36 + uFlash * 0.78));
+
+      gl_FragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
+    }
+  `
+};
+
+// ---- EffectComposer: RenderPass -> UnrealBloomPass (UNCHANGED) -> LiquidGlassRaindropPass ----
+const comp = new T.EffectComposer(R);
+comp.addPass(new T.RenderPass(scene, cam));
+comp.addPass(new T.UnrealBloomPass(new T.Vector2(1, 1), 0.36, 0.5, 0.55));
+const liquidPass = new T.ShaderPass(LiquidGlassShader);
+// Bind live CanvasTextures directly (ShaderPass clones uniforms on construction!)
+liquidPass.uniforms.tSharp.value = sharpTex;
+liquidPass.uniforms.tHeight.value = heightTex;
+comp.addPass(liquidPass);
+
+let far = 1, t0 = performance.now(), intro = true;
+let isPaused = false;
+let animHandle = 0;
+
+function size() {
+  const w = Math.max(innerWidth, 1), h = Math.max(innerHeight, 1);
+  const dpr = Math.min(devicePixelRatio, 2);
+  R.setPixelRatio(dpr);
+  R.setSize(w, h);
+  comp.setSize(w, h);
+  cam.aspect = w / h;
+  cam.updateProjectionMatrix();
+  far = Math.max(1, 1.3 / cam.aspect);
+  if (!intro) cam.position.sub(ctl.target).setLength(13 * far).add(ctl.target);
+
+  sharpCanvas.width = Math.round(w * dpr);
+  sharpCanvas.height = Math.round(h * dpr);
+  heightCanvas.width = sharpCanvas.width;
+  heightCanvas.height = sharpCanvas.height;
+  // Re-upload resized canvas backing stores cleanly to WebGL
+  sharpTex.dispose();
+  heightTex.dispose();
+  sharpTex.needsUpdate = true;
+  heightTex.needsUpdate = true;
+  liquidPass.uniforms.uResolution.value.set(sharpCanvas.width, sharpCanvas.height);
+
+  if (lyricState.words.length > 0) {
+    layoutPhraseWords(lyricState.words);
+    lyricState.needsCanvasRedraw = true;
+  }
+}
+addEventListener('resize', size);
+size();
+
+ctl.addEventListener('start', () => intro = false);
+$('r').onclick = () => { intro = true; t0 = performance.now(); };
+$('m').onclick = () => { cine = !cine; rainbow(); whiteBeam(); $('m').textContent = 'Rainbow: ' + (cine ? 'cinematic' : 'real physics'); };
+
+// ============================================================================
+// Swift <-> WebView Bridge API
+// ============================================================================
+
+window.setSafeInsets = function(top, bottom, left, right) {
+  safeInsets = { top, bottom, left, right };
+  if (lyricState.words.length > 0) layoutPhraseWords(lyricState.words);
+};
+
+window.setLyricsEnabled = function(enabled) {
+  lyricState.enabled = !!enabled;
+  if (!enabled) {
+    lyricState.visible = false;
+    lyricState.fadeAlpha = 0;
+  }
+};
+
+window.setPaused = function(paused) {
+  isPaused = !!paused;
+  if (!isPaused) {
+    last = performance.now();
+  }
+};
+
+window.replayIntro = function() {
+  intro = true;
+  t0 = performance.now();
+};
+
+window.triggerStormLightning = function() {
+  hit = performance.now();
+  makeBolt();
+};
+
+// Called by Swift MusicLyricsEngine (~every 250ms while playing, or immediately on song/phrase change)
+window.updateLyricState = function(payload) {
+  const now = performance.now();
+  if (!payload || !payload.visible || !lyricState.enabled) {
+    lyricState.visible = false;
+    lyricState.isPlaying = false;
+    return;
+  }
+
+  // Handle song changes cleanly
+  if (payload.trackKey !== lyricState.trackKey) {
+    lyricState.trackKey = payload.trackKey || '';
+    lyricState.phraseId = -1;
+    lyricState.fadeAlpha = 0;
+  }
+
+  lyricState.visible = true;
+  lyricState.isPlaying = !!payload.isPlaying;
+  lyricState.songPos = payload.songPos || 0;
+  lyricState.lastUpdatePerf = now;
+
+  if (payload.phraseId !== lyricState.phraseId) {
+    lyricState.phraseId = payload.phraseId;
+    lyricState.words = payload.words || [];
+    lyricState.lineEnd = payload.lineEnd || 0;
+    lyricState.colorIndex = Math.abs(payload.phraseId || 0) % PHRASE_PALETTE.length;
+    lyricState.phraseColor = PHRASE_PALETTE[lyricState.colorIndex];
+    liquidPass.uniforms.uPhraseColor.value.setRGB(
+      lyricState.phraseColor[0],
+      lyricState.phraseColor[1],
+      lyricState.phraseColor[2]
+    );
+    layoutPhraseWords(lyricState.words);
+    lyricState.fadeAlpha = 1.0;
+  }
+};
+
+// Main render loop (automatically idles at 0% GPU when paused / desktop covered!)
+let prevFrameMs = performance.now();
+function renderFrame(now) {
+  animHandle = requestAnimationFrame(renderFrame);
+  if (isPaused) return;
+
+  const dt = Math.min(0.05, Math.max(0.001, (now - prevFrameMs) / 1000));
+  prevFrameMs = now;
+
+  if (intro) {
+    let u = Math.min(1, Math.max(0, (now - t0) / 9000));
+    u = u * u * (3 - 2 * u);
+    const az = -0.55 * (1 - u), d = (16 - 3 * u) * far, y = 0.75 + 1 * u;
+    cam.position.set(Math.sin(az) * d, y, Math.cos(az) * d);
+    cam.lookAt(ctl.target);
+  } else {
+    ctl.update();
+  }
+
+  storm(now);
+
+  // Smooth phrase fade-in / fade-out before the next phrase or when music pauses
+  let targetFade = 0.0;
+  if (lyricState.enabled && lyricState.visible && lyricState.lines.length > 0) {
+    const songNow = lyricState.songPos + (lyricState.isPlaying ? Math.min(Math.max((now - lyricState.lastUpdatePerf) / 1000, 0), 0.6) : 0);
+    const timeToEnd = lyricState.lineEnd > 0 ? (lyricState.lineEnd - songNow) : 99.0;
+    // Fade out cleanly ~0.26s before the next phrase begins!
+    if (timeToEnd < 0.26) {
+      targetFade = Math.max(0.0, timeToEnd / 0.26);
+    } else {
+      targetFade = 1.0;
+    }
+  }
+  const fadeSpeed = targetFade > lyricState.fadeAlpha ? 9.0 : 5.5;
+  lyricState.fadeAlpha += (targetFade - lyricState.fadeAlpha) * Math.min(1.0, dt * fadeSpeed);
+
+  // Update sliding water droplets & redraw word-by-word lyric canvases only when visible
+  if (lyricState.fadeAlpha > 0.004) {
+    stepDrops(dt);
+    renderLyricsCanvases(now);
+  }
+
+  // Sync Liquid Glass shader uniforms
+  const u = liquidPass.uniforms;
+  u.uTime.value = U.t.value;
+  u.uFlash.value = U.f.value;
+  u.uActiveAlpha.value = lyricState.fadeAlpha;
+  u.uBounds.value.set(
+    lyricState.boundsNorm[0],
+    lyricState.boundsNorm[1],
+    lyricState.boundsNorm[2],
+    lyricState.boundsNorm[3]
+  );
+  for (let i = 0; i < MAX_DROPS; i++) {
+    u.uDrops.value[i].set(
+      dropData[i * 4 + 0],
+      dropData[i * 4 + 1],
+      dropData[i * 4 + 2],
+      dropData[i * 4 + 3]
+    );
+  }
+
+  comp.render();
+}
+requestAnimationFrame(renderFrame);
+</script>
+</body>
+</html>

@@ -13,6 +13,9 @@ cp "$SCRIPT_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 if [ -f "$SCRIPT_DIR/Resources/glass-prism.glb" ]; then
   cp "$SCRIPT_DIR/Resources/glass-prism.glb" "$APP_BUNDLE/Contents/Resources/glass-prism.glb"
 fi
+if [ -d "$SCRIPT_DIR/Resources/web" ]; then
+  cp -R "$SCRIPT_DIR/Resources/web" "$APP_BUNDLE/Contents/Resources/web"
+fi
 
 swiftc -O \
   -framework Cocoa \
@@ -22,9 +25,11 @@ swiftc -O \
   -framework CoreMedia \
   -framework SceneKit \
   -framework ScreenCaptureKit \
+  -framework WebKit \
   -framework UniformTypeIdentifiers \
   "$SCRIPT_DIR/Sources/main.swift" \
   "$SCRIPT_DIR/Sources/PrismSceneView.swift" \
+  "$SCRIPT_DIR/Sources/StormPrismWebView.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
 codesign --force --deep --sign - --identifier "com.livevideowallpaper.app" "$APP_BUNDLE" 2>/dev/null || true

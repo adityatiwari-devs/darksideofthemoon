@@ -6,6 +6,7 @@ import CryptoKit
 import Metal
 import SceneKit
 import ScreenCaptureKit
+import WebKit
 import UniformTypeIdentifiers
 
 // MARK: - Neon Theme Palette
@@ -512,11 +513,28 @@ final class DynamicNeonLyricsView: NSView {
     }
 }
 
-// MARK: - Synced Lyrics Engine (Spotify & Apple Music + Fast/Slow Pace Detection)
+// MARK: - Synced Lyrics Engine (Spotify & Apple Music + Whole-Word Timing for Hindi & English)
+
+struct WordTiming: Codable {
+    let text: String
+    let startTime: Double
+    let endTime: Double
+}
+
+struct LyricPhrasePayload: Codable {
+    let trackKey: String
+    let phraseId: Int
+    let words: [WordTiming]
+    let lineEnd: Double
+    let songPos: Double
+    let isPlaying: Bool
+    let visible: Bool
+}
 
 struct LyricLine {
     let time: Double
     let text: String
+    let wordTimings: [WordTiming]? // Populated if enhanced <mm:ss.xx> word timestamps exist
 }
 
 struct NowPlayingTrack: Equatable {
@@ -529,6 +547,7 @@ struct NowPlayingTrack: Equatable {
 
 final class MusicLyricsEngine {
     var onUpdate: ((_ current: String, _ trackInfo: String, _ visible: Bool, _ lineChanged: Bool, _ isFast: Bool) -> Void)?
+    var onPhraseUpdate: ((_ payloadJSON: String, _ trackInfo: String, _ visible: Bool) -> Void)?
 
     private var timer: Timer?
     private var lyricsCache: [String: [LyricLine]] = [:]
@@ -540,7 +559,7 @@ final class MusicLyricsEngine {
 
     func start() {
         stop()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.pollNowPlaying()
         }
         pollNowPlaying()
@@ -551,11 +570,19 @@ final class MusicLyricsEngine {
         timer = nil
         isPlayingMusic = false
         onUpdate?("", "", false, false, false)
+        emitHiddenPayload()
     }
 
     func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
         if enabled { start() } else { stop() }
+    }
+
+    private func emitHiddenPayload() {
+        let p = LyricPhrasePayload(trackKey: "", phraseId: -1, words: [], lineEnd: 0, songPos: 0, isPlaying: false, visible: false)
+        if let data = try? JSONEncoder().encode(p), let json = String(data: data, encoding: .utf8) {
+            DispatchQueue.main.async { self.onPhraseUpdate?(json, "", false) }
+        }
     }
 
     private func isAppRunning(_ bundleID: String) -> Bool {
@@ -571,6 +598,7 @@ final class MusicLyricsEngine {
         if !spotifyRunning && !musicRunning {
             isPlayingMusic = false
             DispatchQueue.main.async { self.onUpdate?("", "", false, false, false) }
+            emitHiddenPayload()
             return
         }
 
@@ -590,6 +618,7 @@ final class MusicLyricsEngine {
             guard let active = track, active.isPlaying, !active.title.isEmpty else {
                 self.isPlayingMusic = false
                 DispatchQueue.main.async { self.onUpdate?("", "", false, false, false) }
+                self.emitHiddenPayload()
                 return
             }
 
@@ -598,13 +627,18 @@ final class MusicLyricsEngine {
             let trackInfo = "♪  \(active.title) — \(active.artist)  (\(active.sourceApp))"
 
             if let lines = self.lyricsCache[key] {
-                self.emitLine(for: active.position, lines: lines, trackInfo: trackInfo, fallbackTitle: active.title)
+                self.emitLine(trackKey: key, position: active.position, lines: lines, trackInfo: trackInfo, fallbackTitle: active.title)
             } else {
                 self.fetchSyncedLyrics(artist: active.artist, title: active.title, cacheKey: key)
                 let changed = (active.title != self.lastEmittedLine)
                 self.lastEmittedLine = active.title
                 DispatchQueue.main.async {
                     self.onUpdate?(active.title, trackInfo, true, changed, false)
+                }
+                let fallbackWords = Self.spreadWholeWords(text: active.title, start: max(0, active.position - 0.1), duration: 4.0)
+                let payload = LyricPhrasePayload(trackKey: key, phraseId: 999999, words: fallbackWords, lineEnd: active.position + 10.0, songPos: active.position, isPlaying: true, visible: true)
+                if let data = try? JSONEncoder().encode(payload), let json = String(data: data, encoding: .utf8) {
+                    DispatchQueue.main.async { self.onPhraseUpdate?(json, trackInfo, true) }
                 }
             }
         }
@@ -658,7 +692,7 @@ final class MusicLyricsEngine {
         }
 
         var req = URLRequest(url: url, timeoutInterval: 8)
-        req.setValue("LiveVideoWallpaper/1.3 (macOS)", forHTTPHeaderField: "User-Agent")
+        req.setValue("LiveVideoWallpaper/1.4 (macOS)", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
             guard let self = self else { return }
@@ -676,22 +710,78 @@ final class MusicLyricsEngine {
 
     private func parseLRC(_ lrc: String) -> [LyricLine] {
         var result: [LyricLine] = []
-        let regex = try? NSRegularExpression(pattern: #"\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)"#)
+        let lineRegex = try? NSRegularExpression(pattern: #"\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)"#)
+        let wordRegex = try? NSRegularExpression(pattern: #"<(\d+):(\d+(?:\.\d+)?)>\s*([^<]+)"#)
+
         for rawLine in lrc.components(separatedBy: .newlines) {
             let ns = rawLine as NSString
-            guard let match = regex?.firstMatch(in: rawLine, range: NSRange(location: 0, length: ns.length)),
+            guard let match = lineRegex?.firstMatch(in: rawLine, range: NSRange(location: 0, length: ns.length)),
                   match.numberOfRanges == 4,
                   let mins = Double(ns.substring(with: match.range(at: 1))),
                   let secs = Double(ns.substring(with: match.range(at: 2))) else { continue }
-            let text = ns.substring(with: match.range(at: 3)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty {
-                result.append(LyricLine(time: mins * 60.0 + secs, text: text))
+
+            let rawBody = ns.substring(with: match.range(at: 3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if rawBody.isEmpty { continue }
+
+            // Check for enhanced word-level LRC timestamps (<mm:ss.xx> word)
+            let bodyNS = rawBody as NSString
+            let wMatches = wordRegex?.matches(in: rawBody, range: NSRange(location: 0, length: bodyNS.length)) ?? []
+            var explicitWords: [WordTiming]? = nil
+            var cleanText = rawBody
+
+            if !wMatches.isEmpty {
+                var wt: [WordTiming] = []
+                for (wi, wm) in wMatches.enumerated() where wm.numberOfRanges == 4 {
+                    if let wMin = Double(bodyNS.substring(with: wm.range(at: 1))),
+                       let wSec = Double(bodyNS.substring(with: wm.range(at: 2))) {
+                        let wStart = wMin * 60.0 + wSec
+                        let wStr = bodyNS.substring(with: wm.range(at: 3)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !wStr.isEmpty {
+                            let nextT: Double
+                            if wi + 1 < wMatches.count,
+                               let nMin = Double(bodyNS.substring(with: wMatches[wi + 1].range(at: 1))),
+                               let nSec = Double(bodyNS.substring(with: wMatches[wi + 1].range(at: 2))) {
+                                nextT = nMin * 60.0 + nSec
+                            } else {
+                                nextT = wStart + 0.5
+                            }
+                            wt.append(WordTiming(text: wStr, startTime: wStart, endTime: max(nextT, wStart + 0.15)))
+                        }
+                    }
+                }
+                if !wt.isEmpty {
+                    explicitWords = wt
+                    cleanText = wt.map { $0.text }.joined(separator: " ")
+                }
             }
+
+            result.append(LyricLine(time: mins * 60.0 + secs, text: cleanText, wordTimings: explicitWords))
         }
         return result.sorted { $0.time < $1.time }
     }
 
-    private func emitLine(for position: Double, lines: [LyricLine], trackInfo: String, fallbackTitle: String) {
+    /// Spreads WHOLE words (preserving Hindi/Devanagari vowel marks & conjuncts!) across a line's duration.
+    static func spreadWholeWords(text: String, start: Double, duration: Double) -> [WordTiming] {
+        // Split strictly on whitespace so grapheme clusters, matras, and Devanagari conjuncts stay 100% intact!
+        let tokens = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !tokens.isEmpty else { return [] }
+
+        // Reserve ~0.28s at the end for clean phrase fade-out before the next phrase arrives
+        let activeSpan = max(min(duration - 0.28, duration * 0.85), 0.45)
+        let weights = tokens.map { Double(max($0.count, 2)) + 1.5 }
+        let totalWeight = weights.reduce(0, +)
+
+        var out: [WordTiming] = []
+        var cursor = start
+        for (i, word) in tokens.enumerated() {
+            let slice = activeSpan * (weights[i] / totalWeight)
+            out.append(WordTiming(text: word, startTime: cursor, endTime: cursor + slice))
+            cursor += slice
+        }
+        return out
+    }
+
+    private func emitLine(trackKey: String, position: Double, lines: [LyricLine], trackInfo: String, fallbackTitle: String) {
         if lines.isEmpty {
             let changed = (fallbackTitle != lastEmittedLine)
             lastEmittedLine = fallbackTitle
@@ -699,10 +789,15 @@ final class MusicLyricsEngine {
             DispatchQueue.main.async {
                 self.onUpdate?(fallbackTitle, trackInfo, true, changed, false)
             }
+            let fw = Self.spreadWholeWords(text: fallbackTitle, start: max(0, position - 0.1), duration: 4.5)
+            let p = LyricPhrasePayload(trackKey: trackKey, phraseId: 888888, words: fw, lineEnd: position + 12.0, songPos: position, isPlaying: true, visible: true)
+            if let data = try? JSONEncoder().encode(p), let json = String(data: data, encoding: .utf8) {
+                DispatchQueue.main.async { self.onPhraseUpdate?(json, trackInfo, true) }
+            }
             return
         }
 
-        let t = position + 0.28
+        let t = position + 0.18
         var activeIdx = -1
         for (i, line) in lines.enumerated() {
             if line.time <= t { activeIdx = i } else { break }
@@ -713,23 +808,48 @@ final class MusicLyricsEngine {
         lastEmittedLine = currText
 
         var isFast = false
+        var lineDuration = 3.8
+        var lineStart = position
+        var lineEnd = position + 3.8
         if activeIdx >= 0 {
-            let durationToNext: Double
+            lineStart = lines[activeIdx].time
             if activeIdx + 1 < lines.count {
-                durationToNext = max(lines[activeIdx + 1].time - lines[activeIdx].time, 0.4)
-            } else if activeIdx > 0 {
-                durationToNext = max(lines[activeIdx].time - lines[activeIdx - 1].time, 0.4)
+                lineEnd = lines[activeIdx + 1].time
+                lineDuration = max(lineEnd - lineStart, 0.7)
             } else {
-                durationToNext = 4.0
+                lineDuration = 4.2
+                lineEnd = lineStart + lineDuration
             }
             let wordCount = Double(currText.split(separator: " ").count)
-            let wordsPerSec = wordCount / durationToNext
-            isFast = (durationToNext < 2.4) || (wordsPerSec > 2.8)
+            let wordsPerSec = wordCount / max(lineDuration, 0.4)
+            isFast = (lineDuration < 2.4) || (wordsPerSec > 2.8)
         }
         currentTrackIsFast = isFast
 
+        let words: [WordTiming]
+        if activeIdx >= 0, let explicit = lines[activeIdx].wordTimings {
+            words = explicit
+        } else if activeIdx >= 0 {
+            words = Self.spreadWholeWords(text: currText, start: lineStart, duration: lineDuration)
+        } else {
+            words = Self.spreadWholeWords(text: fallbackTitle, start: max(0, position - 0.1), duration: 3.5)
+        }
+
+        let payload = LyricPhrasePayload(
+            trackKey: trackKey,
+            phraseId: activeIdx >= 0 ? activeIdx : -2,
+            words: words,
+            lineEnd: lineEnd,
+            songPos: position,
+            isPlaying: true,
+            visible: true
+        )
+
         DispatchQueue.main.async {
             self.onUpdate?(currText, trackInfo, true, changed, isFast)
+            if let data = try? JSONEncoder().encode(payload), let json = String(data: data, encoding: .utf8) {
+                self.onPhraseUpdate?(json, trackInfo, true)
+            }
         }
     }
 }
@@ -949,6 +1069,7 @@ enum VideoCompatibility {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windows: [DesktopWallpaperWindow] = []
     private var rootViews: [ShakeableDesktopView] = []
+    private var stormViews: [StormPrismWebView] = []
     private var prismViews: [PrismSceneView] = []
     private var songInfoViews: [SongInfoOverlayView] = []
     private var lightningViews: [LightningOverlayView] = []
@@ -959,8 +1080,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let lyricsEngine = MusicLyricsEngine()
     private let beatDetector = AudioBeatDetector()
+    private var occlusionTimer: Timer?
+    private var isDesktopCovered: Bool = false
 
+    private var useStormWebMode: Bool = true
     private var use3DPrismMode: Bool = false
+    private var webDirURL: URL?
     private var prismGLBURL: URL?
     private var sourceVideoURL: URL?
     private var playableVideoURL: URL?
@@ -972,6 +1097,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var neonTheme: NeonTheme = .cyan
 
     private var currentVideoItem: NSMenuItem?
+    private var stormModeMenuItem: NSMenuItem?
     private var prismModeMenuItem: NSMenuItem?
     private var videoModeMenuItem: NSMenuItem?
     private var pauseMenuItem: NSMenuItem?
@@ -989,7 +1115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
     }
 
-    init(initialVideoPath: String?, initialPrismPath: String?) {
+    init(initialVideoPath: String?, initialPrismPath: String?, initialStormMode: Bool) {
         super.init()
         if defaults.object(forKey: "beatShakeEnabled") != nil {
             beatShakeEnabled = defaults.bool(forKey: "beatShakeEnabled")
@@ -1002,11 +1128,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             neonTheme = parsed
         }
 
-        // Locate 3D glass-prism.glb (CLI arg -> bundled resource -> scratch path)
+        if let resURL = Bundle.main.resourceURL?.appendingPathComponent("web"),
+           FileManager.default.fileExists(atPath: resURL.appendingPathComponent("prism_storm.html").path) {
+            self.webDirURL = resURL
+        }
+
         if let p = initialPrismPath, FileManager.default.fileExists(atPath: p) {
             self.prismGLBURL = URL(fileURLWithPath: p)
             self.use3DPrismMode = true
+            self.useStormWebMode = false
             defaults.set(true, forKey: "use3DPrismMode")
+            defaults.set(false, forKey: "useStormWebMode")
             defaults.set(p, forKey: "prismPath")
         } else if let bundled = Bundle.main.url(forResource: "glass-prism", withExtension: "glb") {
             self.prismGLBURL = bundled
@@ -1016,20 +1148,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.use3DPrismMode = defaults.bool(forKey: "use3DPrismMode")
         }
 
-        if let path = initialVideoPath, FileManager.default.fileExists(atPath: path) {
+        if initialStormMode, self.webDirURL != nil {
+            self.useStormWebMode = true
+            self.use3DPrismMode = false
+            defaults.set(true, forKey: "useStormWebMode")
+            defaults.set(false, forKey: "use3DPrismMode")
+        } else if let path = initialVideoPath, FileManager.default.fileExists(atPath: path) {
             self.sourceVideoURL = URL(fileURLWithPath: path)
             self.use3DPrismMode = false
+            self.useStormWebMode = false
             defaults.set(false, forKey: "use3DPrismMode")
+            defaults.set(false, forKey: "useStormWebMode")
             defaults.set(path, forKey: "videoPath")
-        } else if let savedPath = defaults.string(forKey: "videoPath"),
-                  FileManager.default.fileExists(atPath: savedPath) {
-            self.sourceVideoURL = URL(fileURLWithPath: savedPath)
+        } else {
+            if let savedPath = defaults.string(forKey: "videoPath"),
+               FileManager.default.fileExists(atPath: savedPath) {
+                self.sourceVideoURL = URL(fileURLWithPath: savedPath)
+            }
+            if defaults.object(forKey: "useStormWebMode") != nil {
+                self.useStormWebMode = defaults.bool(forKey: "useStormWebMode") && (self.webDirURL != nil)
+            } else {
+                self.useStormWebMode = (self.webDirURL != nil)
+            }
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusBar()
         registerSystemObservers()
+        startDesktopOcclusionMonitor()
 
         beatDetector.onBeatDrop = { [weak self] intensity in
             self?.triggerBeatShake(intensity: intensity)
@@ -1038,13 +1185,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             beatDetector.start()
         }
 
+        lyricsEngine.onPhraseUpdate = { [weak self] json, trackInfo, visible in
+            guard let self = self, self.useStormWebMode else { return }
+            for sv in self.stormViews {
+                sv.updateLyrics(jsonPayload: json)
+            }
+            // Keep clean unbloomed Spotify pill inside visibleFrame (no 2D lyrics duplicate)
+            for info in self.songInfoViews {
+                info.update(text: trackInfo, visible: visible && self.lyricsEnabled)
+                info.updateLyric("", visible: false)
+            }
+        }
+
         lyricsEngine.onUpdate = { [weak self] curr, trackInfo, visible, lineChanged, isFast in
             guard let self = self else { return }
-            if self.use3DPrismMode {
+            if self.useStormWebMode {
                 for view in self.lyricsViews {
                     view.update(current: "", trackInfo: "", visible: false, isFast: false)
                 }
-                // Draw both song title/lyric and Spotify pill in the clean unbloomed 2D overlay (clear of prism & Dock!)
+            } else if self.use3DPrismMode {
+                for view in self.lyricsViews {
+                    view.update(current: "", trackInfo: "", visible: false, isFast: false)
+                }
                 for info in self.songInfoViews {
                     info.update(text: trackInfo, visible: visible && self.lyricsEnabled)
                     info.updateLyric(curr, visible: visible && self.lyricsEnabled)
@@ -1061,23 +1223,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 for p in self.prismViews {
                     p.pulseBeams(intensity: isFast ? 0.90 : 0.25)
                 }
-                if isFast && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
+                if isFast && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio && !self.useStormWebMode {
                     self.triggerBeatShake(intensity: 0.70)
                 }
             }
         }
         lyricsEngine.setEnabled(lyricsEnabled)
 
-        if use3DPrismMode, prismGLBURL != nil {
+        if useStormWebMode, webDirURL != nil {
+            rebuildWallpaperWindows()
+        } else if use3DPrismMode, prismGLBURL != nil {
             rebuildWallpaperWindows()
         } else if let src = sourceVideoURL {
             loadAndApplyVideo(src)
-        } else if prismGLBURL != nil {
-            use3DPrismMode = true
+        } else if webDirURL != nil {
+            useStormWebMode = true
             rebuildWallpaperWindows()
         } else {
             chooseVideoFile()
         }
+    }
+
+    /// Pauses WebGL/video rendering automatically when a normal app window covers the desktop!
+    private func startDesktopOcclusionMonitor() {
+        occlusionTimer?.invalidate()
+        occlusionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.checkDesktopOcclusion()
+        }
+    }
+
+    private func checkDesktopOcclusion() {
+        guard let mainScreen = NSScreen.main else { return }
+        let vis = mainScreen.visibleFrame
+        let screenArea = max(vis.width * vis.height, 1.0)
+        var covered = false
+
+        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            for w in list {
+                guard let layer = w[kCGWindowLayer as String] as? Int, layer == 0,
+                      let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != myPID,
+                      let alpha = w[kCGWindowAlpha as String] as? Double, alpha > 0.95,
+                      let boundsDict = w[kCGWindowBounds as String] as? [String: Any],
+                      let bw = boundsDict["Width"] as? CGFloat,
+                      let bh = boundsDict["Height"] as? CGFloat else { continue }
+                if (bw * bh) / screenArea >= 0.92 {
+                    covered = true
+                    break
+                }
+            }
+        }
+
+        if covered != isDesktopCovered {
+            isDesktopCovered = covered
+            applyEffectivePauseState()
+        }
+    }
+
+    private func applyEffectivePauseState() {
+        let shouldPause = isPaused || isDesktopCovered
+        for sv in stormViews { sv.setPaused(shouldPause) }
+        for p in prismViews { p.isPlaying = !shouldPause }
+        if shouldPause { queuePlayer?.pause() } else { queuePlayer?.play() }
     }
 
     private func triggerBeatShake(intensity: CGFloat) {
@@ -1128,6 +1335,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         playerLooper = nil
         queuePlayer = nil
 
+        for sv in stormViews {
+            sv.setPaused(true)
+        }
+        stormViews.removeAll()
+
         for p in prismViews {
             p.isPlaying = false
         }
@@ -1148,7 +1360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         teardownCurrentWallpaper()
 
         var activePlayer: AVQueuePlayer?
-        if !use3DPrismMode {
+        if !useStormWebMode && !use3DPrismMode {
             guard let url = playableVideoURL, FileManager.default.fileExists(atPath: url.path) else {
                 updateMenuStates()
                 return
@@ -1163,13 +1375,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.queuePlayer = player
             self.playerLooper = looper
             activePlayer = player
-        } else if prismGLBURL == nil {
+        } else if useStormWebMode && webDirURL == nil {
+            updateMenuStates()
+            return
+        } else if use3DPrismMode && prismGLBURL == nil {
             updateMenuStates()
             return
         }
 
         for screen in NSScreen.screens {
             let frame = screen.frame
+            let vis = screen.visibleFrame
+            let insets = NSEdgeInsets(
+                top: max(frame.maxY - vis.maxY, 32),
+                left: max(vis.minX - frame.minX, 16),
+                bottom: max(vis.minY - frame.minY, 72),
+                right: max(frame.maxX - vis.maxX, 16)
+            )
+
             let window = DesktopWallpaperWindow(
                 contentRect: frame,
                 styleMask: [.borderless],
@@ -1193,12 +1416,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lightningView.autoresizingMask = [.width, .height]
             lightningView.theme = neonTheme
 
-            if use3DPrismMode, let glb = prismGLBURL {
+            if useStormWebMode, let webDir = webDirURL {
+                let stormView = StormPrismWebView(frame: root.bounds, webDirURL: webDir)
+                stormView.autoresizingMask = [.width, .height]
+                stormView.setSafeInsets(insets)
+                stormView.setLyricsEnabled(lyricsEnabled)
+                stormView.setPaused(isPaused || isDesktopCovered)
+                root.addSubview(stormView)
+                stormViews.append(stormView)
+            } else if use3DPrismMode, let glb = prismGLBURL {
                 let padX = root.bounds.width * 0.035
                 let padY = root.bounds.height * 0.035
                 let prismView = PrismSceneView(frame: root.bounds.insetBy(dx: -padX, dy: -padY), glbURL: glb)
                 prismView.autoresizingMask = [.width, .height]
-                prismView.isPlaying = !isPaused
+                prismView.isPlaying = !(isPaused || isDesktopCovered)
                 prismView.onFastLyricStrike = { [weak lightningView, weak root, weak self] targetPt in
                     lightningView?.strike(toward: targetPt)
                     if self?.beatShakeEnabled == true {
@@ -1213,7 +1444,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 root.addSubview(videoView)
             }
 
-            root.addSubview(lightningView)
+            if !useStormWebMode {
+                root.addSubview(lightningView)
+            }
 
             let lyricsView = DynamicNeonLyricsView(frame: root.bounds)
             lyricsView.autoresizingMask = [.width, .height]
@@ -1231,13 +1464,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             let songInfo = SongInfoOverlayView(frame: root.bounds)
             songInfo.autoresizingMask = [.width, .height]
-            let vis = screen.visibleFrame
-            let insets = NSEdgeInsets(
-                top: max(frame.maxY - vis.maxY, 24),
-                left: max(vis.minX - frame.minX, 16),
-                bottom: max(vis.minY - frame.minY, 72),
-                right: max(frame.maxX - vis.maxX, 16)
-            )
             songInfo.setVisibleFrameInsets(insets)
             root.addSubview(songInfo)
 
@@ -1251,7 +1477,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lyricsViews.append(lyricsView)
         }
 
-        if !isPaused { activePlayer?.play() }
+        if !(isPaused || isDesktopCovered) { activePlayer?.play() }
         updateMenuStates()
     }
 
@@ -1273,12 +1499,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func handleSleep() {
         queuePlayer?.pause()
+        for sv in stormViews { sv.setPaused(true) }
+        for p in prismViews { p.isPlaying = false }
         lyricsEngine.stop()
         beatDetector.stop()
     }
 
     @objc private func handleWake() {
-        if !isPaused { queuePlayer?.play() }
+        applyEffectivePauseState()
         if lyricsEnabled { lyricsEngine.start() }
         if beatShakeEnabled { beatDetector.start() }
     }
@@ -1306,7 +1534,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        let prismItem = NSMenuItem(title: "3D Glass Prism Light Show", action: #selector(selectPrismMode), keyEquivalent: "3")
+        let stormItem = NSMenuItem(title: "Prism in the Storm (Liquid Glass Lyrics)", action: #selector(selectStormMode), keyEquivalent: "1")
+        stormItem.target = self
+        menu.addItem(stormItem)
+        self.stormModeMenuItem = stormItem
+
+        let prismItem = NSMenuItem(title: "3D Moon Prism (SceneKit)", action: #selector(selectPrismMode), keyEquivalent: "3")
         prismItem.target = self
         menu.addItem(prismItem)
         self.prismModeMenuItem = prismItem
@@ -1381,20 +1614,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !keepTitle {
             if isConverting {
                 currentVideoItem?.title = "Converting to Mac-native 4K…"
+            } else if useStormWebMode {
+                currentVideoItem?.title = "Active: Prism in the Storm"
             } else if use3DPrismMode {
-                currentVideoItem?.title = "Active: 3D Glass Prism Light Show"
+                currentVideoItem?.title = "Active: 3D Moon Prism"
             } else if let url = sourceVideoURL {
                 currentVideoItem?.title = "Playing: \(url.lastPathComponent)"
             } else {
                 currentVideoItem?.title = "No video selected"
             }
         }
-        let hasActive = use3DPrismMode ? (prismGLBURL != nil) : (playableVideoURL != nil && !isConverting)
-        prismModeMenuItem?.state = use3DPrismMode ? .on : .off
+        let hasActive = useStormWebMode ? (webDirURL != nil) : (use3DPrismMode ? (prismGLBURL != nil) : (playableVideoURL != nil && !isConverting))
+        stormModeMenuItem?.state = useStormWebMode ? .on : .off
+        stormModeMenuItem?.isEnabled = (webDirURL != nil)
+        prismModeMenuItem?.state = (!useStormWebMode && use3DPrismMode) ? .on : .off
         prismModeMenuItem?.isEnabled = (prismGLBURL != nil)
-        videoModeMenuItem?.state = !use3DPrismMode ? .on : .off
+        videoModeMenuItem?.state = (!useStormWebMode && !use3DPrismMode) ? .on : .off
         pauseMenuItem?.isEnabled = hasActive
-        muteMenuItem?.isEnabled = (!use3DPrismMode && hasActive)
+        muteMenuItem?.isEnabled = (!useStormWebMode && !use3DPrismMode && hasActive)
         muteMenuItem?.title = isMuted ? "Unmute Video Audio" : "Mute Video Audio"
         pauseMenuItem?.title = isPaused ? "Resume Wallpaper" : "Pause Wallpaper"
         shakeMenuItem?.state = beatShakeEnabled ? .on : .off
@@ -1404,15 +1641,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func selectStormMode() {
+        guard webDirURL != nil else { return }
+        useStormWebMode = true
+        use3DPrismMode = false
+        defaults.set(true, forKey: "useStormWebMode")
+        defaults.set(false, forKey: "use3DPrismMode")
+        rebuildWallpaperWindows()
+    }
+
     @objc private func selectPrismMode() {
         guard prismGLBURL != nil else { return }
+        useStormWebMode = false
         use3DPrismMode = true
+        defaults.set(false, forKey: "useStormWebMode")
         defaults.set(true, forKey: "use3DPrismMode")
         rebuildWallpaperWindows()
     }
 
     @objc private func selectVideoMode() {
+        useStormWebMode = false
         use3DPrismMode = false
+        defaults.set(false, forKey: "useStormWebMode")
         defaults.set(false, forKey: "use3DPrismMode")
         if let src = sourceVideoURL {
             loadAndApplyVideo(src)
@@ -1431,7 +1681,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.canChooseDirectories = false
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url {
+            useStormWebMode = false
             use3DPrismMode = false
+            defaults.set(false, forKey: "useStormWebMode")
             defaults.set(false, forKey: "use3DPrismMode")
             loadAndApplyVideo(url)
         }
@@ -1439,8 +1691,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePause() {
         isPaused.toggle()
-        if isPaused { queuePlayer?.pause() } else { queuePlayer?.play() }
-        for p in prismViews { p.isPlaying = !isPaused }
+        applyEffectivePauseState()
         updateMenuStates()
     }
 
@@ -1464,6 +1715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleLyrics() {
         lyricsEnabled.toggle()
         defaults.set(lyricsEnabled, forKey: "lyricsEnabled")
+        for sv in stormViews { sv.setLyricsEnabled(lyricsEnabled) }
         lyricsEngine.setEnabled(lyricsEnabled)
         updateMenuStates()
     }
@@ -1500,6 +1752,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func quitApp() {
+        occlusionTimer?.invalidate()
         beatDetector.stop()
         lyricsEngine.stop()
         NSApp.terminate(nil)
@@ -1563,8 +1816,119 @@ if let idx = args.firstIndex(of: "--render-prism-preview"), idx + 2 < args.count
     exit(0)
 }
 
+if let idx = args.firstIndex(of: "--record-storm-demo"), idx + 2 < args.count {
+    let webDir = URL(fileURLWithPath: args[idx + 1])
+    let outFramesDir = URL(fileURLWithPath: args[idx + 2])
+    try? FileManager.default.createDirectory(at: outFramesDir, withIntermediateDirectories: true)
+
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+
+    let w: CGFloat = 1280
+    let h: CGFloat = 800
+    let win = NSWindow(contentRect: NSRect(x: 80, y: 80, width: w, height: h), styleMask: [.borderless], backing: .buffered, defer: false)
+    win.backgroundColor = .black
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+    let storm = StormPrismWebView(frame: root.bounds, webDirURL: webDir, recordMode: true)
+    let insets = NSEdgeInsets(top: 36, left: 20, bottom: 72, right: 20)
+    storm.setSafeInsets(insets)
+    root.addSubview(storm)
+
+    let songInfo = SongInfoOverlayView(frame: root.bounds)
+    songInfo.setVisibleFrameInsets(insets)
+    root.addSubview(songInfo)
+
+    win.contentView = root
+    win.makeKeyAndOrderFront(nil)
+
+    // Scripted bilingual demo: Part 1 = Hindi (Devanagari), Part 2 = English, with lightning strike!
+    struct DemoPhrase {
+        let trackKey: String
+        let trackInfo: String
+        let phraseId: Int
+        let text: String
+        let startSec: Double
+        let endSec: Double
+    }
+
+    let script: [DemoPhrase] = [
+        // Hindi (Devanagari) with matras & conjuncts (क्ष, त्र, प्र, स्त, ं, ी, े, ै)
+        DemoPhrase(trackKey: "hindi|tumsehi", trackInfo: "♪  तुम से ही — प्रीतम, मोहित चौहान  (Spotify)", phraseId: 0, text: "तुम से ही दिन होता है", startSec: 1.2, endSec: 4.3),
+        DemoPhrase(trackKey: "hindi|tumsehi", trackInfo: "♪  तुम से ही — प्रीतम, मोहित चौहान  (Spotify)", phraseId: 1, text: "सुरमई शाम आती है हर घड़ी", startSec: 4.5, endSec: 7.6),
+        // English song (like the reference video stack!)
+        DemoPhrase(trackKey: "eng|around", trackInfo: "♪  Around You — Live Demo  (Apple Music)", phraseId: 2, text: "girl, i like being around you", startSec: 8.1, endSec: 11.4),
+        DemoPhrase(trackKey: "eng|around", trackInfo: "♪  Around You — Live Demo  (Apple Music)", phraseId: 3, text: "shawty if you down I'm down", startSec: 11.6, endSec: 14.8)
+    ]
+
+    let fps = 24
+    let totalFrames = 15 * fps
+    var frameIndex = 0
+    var didLightning1 = false
+    var didLightning2 = false
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+        Timer.scheduledTimer(withTimeInterval: 1.0 / Double(fps), repeats: true) { timer in
+            let t = Double(frameIndex) / Double(fps)
+            if frameIndex >= totalFrames {
+                timer.invalidate()
+                exit(0)
+            }
+
+            if !didLightning1 && t >= 5.8 { didLightning1 = true; storm.triggerLightning() }
+            if !didLightning2 && t >= 12.6 { didLightning2 = true; storm.triggerLightning() }
+
+            if let active = script.first(where: { t >= $0.startSec && t < $0.endSec }) {
+                let words = MusicLyricsEngine.spreadWholeWords(text: active.text, start: active.startSec, duration: active.endSec - active.startSec)
+                let p = LyricPhrasePayload(trackKey: active.trackKey, phraseId: active.phraseId, words: words, lineEnd: active.endSec, songPos: t, isPlaying: true, visible: true)
+                if let data = try? JSONEncoder().encode(p), let json = String(data: data, encoding: .utf8) {
+                    storm.updateLyrics(jsonPayload: json)
+                }
+                songInfo.update(text: active.trackInfo, visible: true)
+                songInfo.alphaValue = 1.0
+                songInfo.layoutSubtreeIfNeeded()
+            } else {
+                let p = LyricPhrasePayload(trackKey: "", phraseId: -1, words: [], lineEnd: 0, songPos: t, isPlaying: false, visible: false)
+                if let data = try? JSONEncoder().encode(p), let json = String(data: data, encoding: .utf8) {
+                    storm.updateLyrics(jsonPayload: json)
+                }
+            }
+
+            let snapIdx = frameIndex
+            frameIndex += 1
+
+            let cfg = WKSnapshotConfiguration()
+            cfg.rect = storm.webView.bounds
+            storm.webView.takeSnapshot(with: cfg) { img, _ in
+                guard let img = img else { return }
+                let pw = Int(w * 2), ph = Int(h * 2)
+                var rect = CGRect(x: 0, y: 0, width: pw, height: ph)
+                let cs = CGColorSpaceCreateDeviceRGB()
+                if let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: pw * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    if let cg = img.cgImage(forProposedRect: &rect, context: nil, hints: nil) {
+                        ctx.draw(cg, in: rect)
+                    }
+                    if songInfo.alphaValue > 0.05,
+                       let ovRep = songInfo.bitmapImageRepForCachingDisplay(in: songInfo.bounds) {
+                        songInfo.cacheDisplay(in: songInfo.bounds, to: ovRep)
+                        if let cgOv = ovRep.cgImage { ctx.draw(cgOv, in: rect) }
+                    }
+                    if let outCG = ctx.makeImage() {
+                        let url = outFramesDir.appendingPathComponent(String(format: "frame_%04d.png", snapIdx))
+                        if let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) {
+                            CGImageDestinationAddImage(dest, outCG, nil)
+                            CGImageDestinationFinalize(dest)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    app.run()
+}
+
 var initialVideo: String? = nil
 var initialPrism: String? = nil
+var initialStorm = args.contains("--storm")
 if let idx = args.firstIndex(of: "--video"), idx + 1 < args.count {
     initialVideo = args[idx + 1]
 }
@@ -1574,6 +1938,6 @@ if let idx = args.firstIndex(of: "--prism"), idx + 1 < args.count {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let delegate = AppDelegate(initialVideoPath: initialVideo, initialPrismPath: initialPrism)
+let delegate = AppDelegate(initialVideoPath: initialVideo, initialPrismPath: initialPrism, initialStormMode: initialStorm)
 app.delegate = delegate
 app.run()
