@@ -112,33 +112,40 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
             UnsafeBufferPointer(start: $0, count: floatCount)
         }
 
-        // Low-pass filter (~140 Hz) to isolate bass kicks & drops
-        let alpha: Float = 0.018
+        // Dual-band detector: sub-bass thuds (~160 Hz) + snappy punchy kicks/high-beats (~200-700 Hz)
+        let bassAlpha: Float = 0.022
+        let midAlpha: Float = 0.095
         var bassSumSq: Float = 0
+        var punchSumSq: Float = 0
         var count = 0
+        var midState: Float = lowPassState
         for i in stride(from: 0, to: floatCount, by: 2) {
             let s = samples[i]
-            lowPassState += alpha * (s - lowPassState)
+            lowPassState += bassAlpha * (s - lowPassState)
+            midState += midAlpha * (s - midState)
+            let punch = midState - lowPassState
             bassSumSq += lowPassState * lowPassState
+            punchSumSq += punch * punch
             count += 1
         }
         guard count > 0 else { return }
 
         let bassRMS = sqrt(bassSumSq / Float(count))
-        avgEnergy = avgEnergy * 0.96 + bassRMS * 0.04
+        let punchRMS = sqrt(punchSumSq / Float(count))
+        let combinedRMS = bassRMS * 1.15 + punchRMS * 0.58
+        avgEnergy = avgEnergy * 0.94 + combinedRMS * 0.06
 
-        // Ignore soft/quiet passages; fire proportionally on punchy kicks & heavy sub-bass thuds
+        // Ignore genuinely quiet passages; fire intensely and more frequently on punchy beats & heavy thuds
         let now = CACurrentMediaTime()
-        let dropThreshold = max(avgEnergy * 1.56, 0.036)
-        if bassRMS > dropThreshold && (now - lastBeatTime) > 0.20 {
+        let dropThreshold = max(avgEnergy * 1.34, 0.024)
+        if combinedRMS > dropThreshold && (now - lastBeatTime) > 0.13 {
             lastBeatTime = now
-            // Scale intensity dynamically by BOTH absolute bass loudness and spike over average
-            let spikeRatio = (bassRMS - avgEnergy) / max(avgEnergy, 0.015)
-            let loudnessScale = min(max((bassRMS - 0.030) / 0.13, 0.0), 1.0)
-            let raw = min(max(spikeRatio * 0.52 * loudnessScale, 0.0), 1.0)
-            // Power curve: gentle kicks are subtle, heavy bass thuds & drops hit with full weight
-            let intensity = CGFloat(pow(raw, 1.65))
-            if intensity >= 0.08 {
+            let spikeRatio = (combinedRMS - avgEnergy) / max(avgEnergy, 0.012)
+            let loudnessScale = min(max((combinedRMS - 0.018) / 0.10, 0.0), 1.0)
+            let raw = min(max(spikeRatio * 0.72 * loudnessScale, 0.0), 1.0)
+            // Snappier curve: high beats register frequently and heavy bass drops slam hard
+            let intensity = CGFloat(min(1.0, pow(raw, 1.20) * 1.18))
+            if intensity >= 0.10 {
                 DispatchQueue.main.async { [weak self] in
                     self?.onBeatDrop?(intensity)
                 }
