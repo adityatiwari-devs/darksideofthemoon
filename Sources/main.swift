@@ -1,7 +1,9 @@
 import Cocoa
 import AVFoundation
 import CoreGraphics
+import CoreMedia
 import CryptoKit
+import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 // MARK: - Neon Theme Palette
@@ -14,28 +16,126 @@ enum NeonTheme: String, CaseIterable {
 
     var primaryColor: NSColor {
         switch self {
-        case .cyan:    return NSColor(calibratedRed: 0.35, green: 0.95, blue: 1.00, alpha: 1.0)
-        case .magenta: return NSColor(calibratedRed: 1.00, green: 0.32, blue: 0.88, alpha: 1.0)
-        case .gold:    return NSColor(calibratedRed: 1.00, green: 0.82, blue: 0.36, alpha: 1.0)
+        case .cyan:    return NSColor(calibratedRed: 0.30, green: 0.96, blue: 1.00, alpha: 1.0)
+        case .magenta: return NSColor(calibratedRed: 1.00, green: 0.28, blue: 0.88, alpha: 1.0)
+        case .gold:    return NSColor(calibratedRed: 1.00, green: 0.84, blue: 0.32, alpha: 1.0)
         case .white:   return NSColor(calibratedRed: 0.96, green: 0.98, blue: 1.00, alpha: 1.0)
         }
     }
 
     var glowColor: NSColor {
         switch self {
-        case .cyan:    return NSColor(calibratedRed: 0.05, green: 0.78, blue: 1.00, alpha: 1.0)
-        case .magenta: return NSColor(calibratedRed: 0.95, green: 0.12, blue: 0.78, alpha: 1.0)
-        case .gold:    return NSColor(calibratedRed: 1.00, green: 0.55, blue: 0.10, alpha: 1.0)
-        case .white:   return NSColor(calibratedRed: 0.70, green: 0.86, blue: 1.00, alpha: 1.0)
+        case .cyan:    return NSColor(calibratedRed: 0.00, green: 0.78, blue: 1.00, alpha: 1.0)
+        case .magenta: return NSColor(calibratedRed: 0.95, green: 0.08, blue: 0.78, alpha: 1.0)
+        case .gold:    return NSColor(calibratedRed: 1.00, green: 0.52, blue: 0.06, alpha: 1.0)
+        case .white:   return NSColor(calibratedRed: 0.65, green: 0.85, blue: 1.00, alpha: 1.0)
         }
     }
 }
 
-// MARK: - Interactive Water Ripple Overlay (GPU-composited CoreAnimation)
+// MARK: - Real-Time System Audio Beat-Drop Detector (ScreenCaptureKit Audio)
 
-final class RippleOverlayView: NSView {
+final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
+    var onBeatDrop: ((_ intensity: CGFloat) -> Void)?
+
+    private var stream: SCStream?
+    private let audioQueue = DispatchQueue(label: "com.livevideowallpaper.audio", qos: .userInteractive)
+    private var isRunning = false
+    private(set) var hasLiveAudio = false
+
+    // Rolling bass energy envelope for onset / beat-drop detection
+    private var lowPassState: Float = 0
+    private var avgEnergy: Float = 0.002
+    private var lastBeatTime: CFTimeInterval = 0
+
+    func start() {
+        guard !isRunning else { return }
+        isRunning = true
+        Task {
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                guard let display = content.displays.first else { return }
+
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                let config = SCStreamConfiguration()
+                config.capturesAudio = true
+                config.excludesCurrentProcessAudio = true
+                config.sampleRate = 48000
+                config.channelCount = 2
+                // Minimal dummy video config (required by SCStream) at 1fps 2x2 -> ~0% GPU
+                config.width = 2
+                config.height = 2
+                config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+
+                let s = SCStream(filter: filter, configuration: config, delegate: self)
+                try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
+                try await s.startCapture()
+                self.stream = s
+                self.hasLiveAudio = true
+            } catch {
+                // Permission not granted or unavailable -> fallback rhythm beats will still run
+                self.hasLiveAudio = false
+                self.isRunning = false
+            }
+        }
+    }
+
+    func stop() {
+        isRunning = false
+        hasLiveAudio = false
+        let s = stream
+        stream = nil
+        if let s = s {
+            Task { try? await s.stopCapture() }
+        }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .audio, sampleBuffer.isValid else { return }
+        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+
+        var length = 0
+        var dataPointer: UnsafeMutablePointer<Int8>?
+        let status = CMBlockBufferGetDataPointer(blockBuffer, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &dataPointer)
+        guard status == kCMBlockBufferNoErr, let ptr = dataPointer, length >= 4 else { return }
+
+        let floatCount = length / MemoryLayout<Float>.size
+        let samples = ptr.withMemoryRebound(to: Float.self, capacity: floatCount) {
+            UnsafeBufferPointer(start: $0, count: floatCount)
+        }
+
+        // Single-pole low-pass filter (~140 Hz cutoff at 48kHz) to isolate bass kicks & drops
+        let alpha: Float = 0.018
+        var bassSumSq: Float = 0
+        var count = 0
+        for i in stride(from: 0, to: floatCount, by: 2) {
+            let s = samples[i]
+            lowPassState += alpha * (s - lowPassState)
+            bassSumSq += lowPassState * lowPassState
+            count += 1
+        }
+        guard count > 0 else { return }
+
+        let bassRMS = sqrt(bassSumSq / Float(count))
+        avgEnergy = avgEnergy * 0.94 + bassRMS * 0.06
+
+        let now = CACurrentMediaTime()
+        let threshold = max(avgEnergy * 1.52, 0.018)
+        if bassRMS > threshold && (now - lastBeatTime) > 0.24 {
+            lastBeatTime = now
+            let ratio = min(max((bassRMS - avgEnergy) / max(avgEnergy, 0.01), 0.35), 2.0)
+            let intensity = CGFloat(min(max(ratio * 0.65, 0.35), 1.0))
+            DispatchQueue.main.async { [weak self] in
+                self?.onBeatDrop?(intensity)
+            }
+        }
+    }
+}
+
+// MARK: - Beat-Drop Shockwave Ripple Overlay (Zero Cursor Ripples)
+
+final class BeatRippleOverlayView: NSView {
     var theme: NeonTheme = .cyan
-    private var lastRippleTime: CFTimeInterval = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -46,38 +146,37 @@ final class RippleOverlayView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func spawnRipple(at localPoint: CGPoint, isClick: Bool) {
-        let now = CACurrentMediaTime()
-        if !isClick && (now - lastRippleTime) < 0.075 {
-            return
-        }
-        lastRippleTime = now
+    func spawnBeatRipple(intensity: CGFloat, origin: CGPoint? = nil) {
+        let centerPt = origin ?? CGPoint(
+            x: bounds.midX + CGFloat.random(in: -bounds.width * 0.14 ... bounds.width * 0.14),
+            y: bounds.midY + CGFloat.random(in: -bounds.height * 0.12 ... bounds.height * 0.12)
+        )
 
-        let ringCount = isClick ? 3 : 2
+        let ringCount = intensity > 0.72 ? 3 : 2
+        let maxR = max(bounds.width, bounds.height) * (0.28 + 0.26 * intensity)
+
         for idx in 0..<ringCount {
-            let delay = Double(idx) * (isClick ? 0.11 : 0.09)
-            let startRadius: CGFloat = isClick ? 10 : 6
-            let endRadius: CGFloat = (isClick ? 210 : 125) - CGFloat(idx) * 24
-            let duration: CFTimeInterval = isClick ? 1.45 : 1.05
-            let baseOpacity: Float = (isClick ? 0.62 : 0.36) - Float(idx) * 0.10
+            let delay = Double(idx) * 0.095
+            let startR: CGFloat = 18 + CGFloat(idx) * 8
+            let endR: CGFloat = maxR - CGFloat(idx) * 55
+            let duration: CFTimeInterval = 1.25 + Double(intensity) * 0.55
+            let peakOpacity = Float((0.46 + 0.32 * intensity) - CGFloat(idx) * 0.12)
 
             let ring = CAShapeLayer()
-            let rect = CGRect(x: localPoint.x - endRadius, y: localPoint.y - endRadius, width: endRadius * 2, height: endRadius * 2)
-            ring.frame = rect
+            ring.frame = CGRect(x: centerPt.x - endR, y: centerPt.y - endR, width: endR * 2, height: endR * 2)
             ring.fillColor = NSColor.clear.cgColor
-            ring.strokeColor = (idx == 0 ? NSColor.white.withAlphaComponent(0.9) : theme.primaryColor).cgColor
-            ring.lineWidth = isClick ? (2.6 - CGFloat(idx) * 0.5) : (1.8 - CGFloat(idx) * 0.4)
+            ring.strokeColor = (idx == 0 ? NSColor.white.withAlphaComponent(0.92) : theme.primaryColor).cgColor
+            ring.lineWidth = (2.4 + intensity * 2.2) - CGFloat(idx) * 0.65
             ring.opacity = 0
 
-            // Soft neon water specular glow
             ring.shadowColor = theme.glowColor.cgColor
-            ring.shadowRadius = isClick ? 14 : 9
-            ring.shadowOpacity = 0.85
+            ring.shadowRadius = 16 + intensity * 12
+            ring.shadowOpacity = 0.92
             ring.shadowOffset = .zero
 
-            let center = CGPoint(x: endRadius, y: endRadius)
-            let startPath = CGPath(ellipseIn: CGRect(x: center.x - startRadius, y: center.y - startRadius, width: startRadius * 2, height: startRadius * 2), transform: nil)
-            let endPath = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: endRadius * 2, height: endRadius * 2), transform: nil)
+            let c = CGPoint(x: endR, y: endR)
+            let startPath = CGPath(ellipseIn: CGRect(x: c.x - startR, y: c.y - startR, width: startR * 2, height: startR * 2), transform: nil)
+            let endPath = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: endR * 2, height: endR * 2), transform: nil)
             ring.path = startPath
 
             layer?.addSublayer(ring)
@@ -86,16 +185,16 @@ final class RippleOverlayView: NSView {
             pathAnim.fromValue = startPath
             pathAnim.toValue = endPath
 
-            let opacityAnim = CAKeyframeAnimation(keyPath: "opacity")
-            opacityAnim.values = [0.0, baseOpacity, baseOpacity * 0.45, 0.0]
-            opacityAnim.keyTimes = [0.0, 0.12, 0.55, 1.0]
+            let opAnim = CAKeyframeAnimation(keyPath: "opacity")
+            opAnim.values = [0.0, peakOpacity, peakOpacity * 0.42, 0.0]
+            opAnim.keyTimes = [0.0, 0.10, 0.52, 1.0]
 
             let widthAnim = CABasicAnimation(keyPath: "lineWidth")
-            widthAnim.fromValue = ring.lineWidth * 1.35
+            widthAnim.fromValue = ring.lineWidth * 1.4
             widthAnim.toValue = 0.4
 
             let group = CAAnimationGroup()
-            group.animations = [pathAnim, opacityAnim, widthAnim]
+            group.animations = [pathAnim, opAnim, widthAnim]
             group.duration = duration
             group.beginTime = CACurrentMediaTime() + delay
             group.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -106,95 +205,90 @@ final class RippleOverlayView: NSView {
             CATransaction.setCompletionBlock {
                 ring.removeFromSuperlayer()
             }
-            ring.add(group, forKey: "waterRipple")
+            ring.add(group, forKey: "beatRipple")
             CATransaction.commit()
         }
     }
 }
 
-// MARK: - Synced Neon Lyrics Overlay View
+// MARK: - Dynamic Floating Kinetic Neon Lyrics Overlay
 
-final class NeonLyricsOverlayView: NSView {
-    private let containerLayer = CALayer()
-    private let prevLabel = NSTextField(labelWithString: "")
-    private let currentLabel = NSTextField(labelWithString: "")
-    private let nextLabel = NSTextField(labelWithString: "")
-    private let trackLabel = NSTextField(labelWithString: "")
+final class DynamicNeonLyricsView: NSView {
+    private var theme: NeonTheme = .cyan
+    private var activeContainer: NSView?
+    private var lastLineText: String = ""
+    private var slotIndex: Int = 0
+    private(set) var lastAnchorPoint: CGPoint = .zero
 
-    private var lastRenderedMain: String = ""
-    private var currentTheme: NeonTheme = .cyan
+    private let trackPill = NSTextField(labelWithString: "")
+
+    // Curated aesthetic screen zones (normalized x, y, tilt degrees) so lyrics float gracefully around the wallpaper
+    private let slots: [(x: CGFloat, y: CGFloat, tilt: CGFloat)] = [
+        (0.50, 0.30,  0.0),
+        (0.32, 0.64, -2.2),
+        (0.68, 0.56,  2.0),
+        (0.46, 0.72, -1.2),
+        (0.64, 0.34,  1.8),
+        (0.34, 0.38, -1.8)
+    ]
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
-        setupLabels()
-        applyTheme(.cyan)
+        setupTrackPill()
         alphaValue = 0.0
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func setupLabels() {
-        for lbl in [prevLabel, currentLabel, nextLabel, trackLabel] {
-            lbl.alignment = .center
-            lbl.isBezeled = false
-            lbl.drawsBackground = false
-            lbl.isEditable = false
-            lbl.isSelectable = false
-            lbl.lineBreakMode = .byWordWrapping
-            lbl.maximumNumberOfLines = 2
-            lbl.wantsLayer = true
-            addSubview(lbl)
-        }
-
-        prevLabel.font = NSFont.systemFont(ofSize: 20, weight: .medium)
-        currentLabel.font = NSFont.systemFont(ofSize: 38, weight: .heavy)
-        nextLabel.font = NSFont.systemFont(ofSize: 20, weight: .medium)
-        trackLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+    private func setupTrackPill() {
+        trackPill.alignment = .center
+        trackPill.isBezeled = false
+        trackPill.drawsBackground = false
+        trackPill.isEditable = false
+        trackPill.isSelectable = false
+        trackPill.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+        trackPill.textColor = NSColor.white.withAlphaComponent(0.76)
+        trackPill.wantsLayer = true
+        addSubview(trackPill)
+        applyTheme(.cyan)
     }
 
     override func layout() {
         super.layout()
-        let w = min(bounds.width * 0.82, 1180)
-        let x = (bounds.width - w) * 0.5
-        let baseY = max(bounds.height * 0.13, 110)
-
-        trackLabel.frame   = NSRect(x: x, y: baseY,        width: w, height: 24)
-        nextLabel.frame    = NSRect(x: x, y: baseY + 32,   width: w, height: 34)
-        currentLabel.frame = NSRect(x: x, y: baseY + 72,   width: w, height: 96)
-        prevLabel.frame    = NSRect(x: x, y: baseY + 172,  width: w, height: 34)
+        let w = min(bounds.width * 0.80, 960)
+        trackPill.frame = NSRect(x: (bounds.width - w) * 0.5, y: max(bounds.height * 0.06, 56), width: w, height: 24)
     }
 
-    func applyTheme(_ theme: NeonTheme) {
-        currentTheme = theme
-        prevLabel.textColor = theme.primaryColor.withAlphaComponent(0.36)
-        nextLabel.textColor = theme.primaryColor.withAlphaComponent(0.42)
-        trackLabel.textColor = NSColor.white.withAlphaComponent(0.68)
+    func applyTheme(_ newTheme: NeonTheme) {
+        theme = newTheme
+        let glow = NSShadow()
+        glow.shadowColor = theme.glowColor.withAlphaComponent(0.85)
+        glow.shadowBlurRadius = 12
+        glow.shadowOffset = .zero
+        trackPill.shadow = glow
 
-        // Multi-layer glowing neon text effect on the active lyric line
-        let neonShadow = NSShadow()
-        neonShadow.shadowColor = theme.glowColor.withAlphaComponent(0.95)
-        neonShadow.shadowBlurRadius = 22
-        neonShadow.shadowOffset = .zero
-
-        currentLabel.textColor = NSColor.white
-        currentLabel.shadow = neonShadow
-        currentLabel.layer?.shadowColor = theme.glowColor.cgColor
-        currentLabel.layer?.shadowRadius = 18
-        currentLabel.layer?.shadowOpacity = 0.95
-        currentLabel.layer?.shadowOffset = .zero
-
-        let subtleGlow = NSShadow()
-        subtleGlow.shadowColor = theme.glowColor.withAlphaComponent(0.65)
-        subtleGlow.shadowBlurRadius = 10
-        subtleGlow.shadowOffset = .zero
-        prevLabel.shadow = subtleGlow
-        nextLabel.shadow = subtleGlow
-        trackLabel.shadow = subtleGlow
+        // Re-render current active line in new theme color
+        if !lastLineText.isEmpty {
+            let text = lastLineText
+            lastLineText = ""
+            showDynamicLine(text)
+        }
     }
 
-    func updateLyrics(prev: String, current: String, next: String, trackInfo: String, visible: Bool) {
+    func pulseOnBeat(intensity: CGFloat) {
+        guard let container = activeContainer, let layer = container.layer else { return }
+        let scaleAmt = 1.0 + 0.045 * intensity
+        let pulse = CAKeyframeAnimation(keyPath: "transform.scale")
+        pulse.values = [1.0, scaleAmt, 1.0]
+        pulse.keyTimes = [0.0, 0.22, 1.0]
+        pulse.duration = 0.34
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(pulse, forKey: "beatPulse")
+    }
+
+    func update(current: String, next: String, trackInfo: String, visible: Bool) {
         if !visible {
             if alphaValue > 0.01 {
                 NSAnimationContext.runAnimationGroup { ctx in
@@ -212,24 +306,98 @@ final class NeonLyricsOverlayView: NSView {
             }
         }
 
-        trackLabel.stringValue = trackInfo
-        prevLabel.stringValue = prev
-        nextLabel.stringValue = next
+        trackPill.stringValue = trackInfo
 
-        if current != lastRenderedMain {
-            lastRenderedMain = current
-            let transition = CATransition()
-            transition.type = .fade
-            transition.duration = 0.28
-            currentLabel.layer?.add(transition, forKey: "lyricFade")
+        if current != lastLineText && !current.isEmpty {
+            showDynamicLine(current)
+        }
+    }
 
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 38, weight: .heavy),
-                .foregroundColor: NSColor.white,
-                .strokeColor: currentTheme.primaryColor.withAlphaComponent(0.55),
-                .strokeWidth: -1.5
-            ]
-            currentLabel.attributedStringValue = NSAttributedString(string: current, attributes: attrs)
+    private func showDynamicLine(_ text: String) {
+        lastLineText = text
+
+        // Gracefully float out & fade away the previous lyric line
+        if let old = activeContainer {
+            activeContainer = nil
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.75
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                old.animator().alphaValue = 0.0
+                var f = old.frame
+                f.origin.y += 42
+                old.animator().frame = f
+            }, completionHandler: {
+                old.removeFromSuperview()
+            })
+        }
+
+        let slot = slots[slotIndex % slots.count]
+        slotIndex += 1
+
+        let boxW = min(bounds.width * 0.56, 820)
+        let boxH: CGFloat = 130
+        let cx = min(max(bounds.width * slot.x, boxW * 0.5 + 36), bounds.width - boxW * 0.5 - 36)
+        let cy = min(max(bounds.height * slot.y, boxH * 0.5 + 95), bounds.height - boxH * 0.5 - 60)
+        lastAnchorPoint = CGPoint(x: cx, y: cy)
+
+        let container = NSView(frame: NSRect(x: cx - boxW * 0.5, y: cy - boxH * 0.5 - 22, width: boxW, height: boxH))
+        container.wantsLayer = true
+        container.alphaValue = 0.0
+
+        // Dual-layer TRUE NEON GLOW (outer bloom label + razor-sharp white-hot core label)
+        let font = NSFont.systemFont(ofSize: 40, weight: .heavy)
+
+        let glowLabel = NSTextField(wrappingLabelWithString: text)
+        glowLabel.alignment = .center
+        glowLabel.font = font
+        glowLabel.textColor = theme.primaryColor
+        glowLabel.maximumNumberOfLines = 3
+        glowLabel.frame = container.bounds
+        let outerGlow = NSShadow()
+        outerGlow.shadowColor = theme.glowColor
+        outerGlow.shadowBlurRadius = 26
+        outerGlow.shadowOffset = .zero
+        glowLabel.shadow = outerGlow
+        container.addSubview(glowLabel)
+
+        let coreLabel = NSTextField(wrappingLabelWithString: text)
+        coreLabel.alignment = .center
+        coreLabel.font = font
+        coreLabel.textColor = NSColor.white
+        coreLabel.maximumNumberOfLines = 3
+        coreLabel.frame = container.bounds
+        let innerGlow = NSShadow()
+        innerGlow.shadowColor = theme.primaryColor.withAlphaComponent(0.95)
+        innerGlow.shadowBlurRadius = 10
+        innerGlow.shadowOffset = .zero
+        coreLabel.shadow = innerGlow
+        container.addSubview(coreLabel)
+
+        addSubview(container)
+        activeContainer = container
+
+        // Subtle stylish angle + continuous gentle floating drift
+        if let l = container.layer {
+            let rad = slot.tilt * .pi / 180.0
+            l.setAffineTransform(CGAffineTransform(rotationAngle: rad))
+
+            let floatAnim = CABasicAnimation(keyPath: "position.y")
+            floatAnim.byValue = 12.0
+            floatAnim.duration = 2.8
+            floatAnim.autoreverses = true
+            floatAnim.repeatCount = .infinity
+            floatAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            l.add(floatAnim, forKey: "gentleFloat")
+        }
+
+        // Smooth kinetic fade-in & rise
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.55
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            container.animator().alphaValue = 1.0
+            var targetFrame = container.frame
+            targetFrame.origin.y += 22
+            container.animator().frame = targetFrame
         }
     }
 }
@@ -250,16 +418,18 @@ struct NowPlayingTrack: Equatable {
 }
 
 final class MusicLyricsEngine {
-    var onUpdate: ((_ prev: String, _ current: String, _ next: String, _ trackInfo: String, _ visible: Bool) -> Void)?
+    var onUpdate: ((_ current: String, _ next: String, _ trackInfo: String, _ visible: Bool, _ lineChanged: Bool) -> Void)?
 
     private var timer: Timer?
     private var lyricsCache: [String: [LyricLine]] = [:]
     private var inFlightKeys: Set<String> = []
     private var isEnabled: Bool = true
+    private var lastEmittedLine: String = ""
+    private(set) var isMusicCurrentlyPlaying: Bool = false
 
     func start() {
         stop()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
             self?.pollNowPlaying()
         }
         pollNowPlaying()
@@ -268,16 +438,13 @@ final class MusicLyricsEngine {
     func stop() {
         timer?.invalidate()
         timer = nil
-        onUpdate?("", "", "", "", false)
+        isMusicCurrentlyPlaying = false
+        onUpdate?("", "", "", false, false)
     }
 
     func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
-        if enabled {
-            start()
-        } else {
-            stop()
-        }
+        if enabled { start() } else { stop() }
     }
 
     private func isAppRunning(_ bundleID: String) -> Bool {
@@ -291,7 +458,8 @@ final class MusicLyricsEngine {
         let musicRunning = isAppRunning("com.apple.Music")
 
         if !spotifyRunning && !musicRunning {
-            DispatchQueue.main.async { self.onUpdate?("", "", "", "", false) }
+            isMusicCurrentlyPlaying = false
+            DispatchQueue.main.async { self.onUpdate?("", "", "", false, false) }
             return
         }
 
@@ -300,19 +468,21 @@ final class MusicLyricsEngine {
             var track: NowPlayingTrack?
 
             if spotifyRunning {
-                track = self.querySpotify()
+                track = self.queryApp(name: "Spotify", label: "Spotify")
             }
             if (track == nil || track?.isPlaying == false), musicRunning {
-                if let appleTrack = self.queryAppleMusic(), appleTrack.isPlaying {
+                if let appleTrack = self.queryApp(name: "Music", label: "Apple Music"), appleTrack.isPlaying {
                     track = appleTrack
                 }
             }
 
             guard let active = track, active.isPlaying, !active.title.isEmpty else {
-                DispatchQueue.main.async { self.onUpdate?("", "", "", "", false) }
+                self.isMusicCurrentlyPlaying = false
+                DispatchQueue.main.async { self.onUpdate?("", "", "", false, false) }
                 return
             }
 
+            self.isMusicCurrentlyPlaying = true
             let key = "\(active.artist.lowercased())|\(active.title.lowercased())"
             let trackInfo = "♪  \(active.title) — \(active.artist)  (\(active.sourceApp))"
 
@@ -320,14 +490,23 @@ final class MusicLyricsEngine {
                 self.emitLine(for: active.position, lines: lines, trackInfo: trackInfo, fallbackTitle: active.title)
             } else {
                 self.fetchSyncedLyrics(artist: active.artist, title: active.title, cacheKey: key)
+                let changed = (active.title != self.lastEmittedLine)
+                self.lastEmittedLine = active.title
                 DispatchQueue.main.async {
-                    self.onUpdate?("", active.title, active.artist, trackInfo, true)
+                    self.onUpdate?(active.title, "", trackInfo, true, changed)
                 }
             }
         }
     }
 
-    private func runAppleScript(_ script: String) -> String? {
+    private func queryApp(name: String, label: String) -> NowPlayingTrack? {
+        let script = """
+        tell application "\(name)"
+            if player state is playing then
+                return (name of current track) & "|||" & (artist of current track) & "|||" & (player position as string)
+            end if
+        end tell
+        """
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         proc.arguments = ["-e", script]
@@ -339,45 +518,20 @@ final class MusicLyricsEngine {
             proc.waitUntilExit()
             guard proc.terminationStatus == 0 else { return nil }
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !out.isEmpty else { return nil }
+            let parts = out.components(separatedBy: "|||")
+            guard parts.count == 3, let pos = Double(parts[2].replacingOccurrences(of: ",", with: ".")) else { return nil }
+            return NowPlayingTrack(title: parts[0], artist: parts[1], position: pos, isPlaying: true, sourceApp: label)
         } catch {
             return nil
         }
-    }
-
-    private func querySpotify() -> NowPlayingTrack? {
-        let script = """
-        tell application "Spotify"
-            if player state is playing then
-                return (name of current track) & "|||" & (artist of current track) & "|||" & (player position as string)
-            end if
-        end tell
-        """
-        guard let out = runAppleScript(script), !out.isEmpty else { return nil }
-        let parts = out.components(separatedBy: "|||")
-        guard parts.count == 3, let pos = Double(parts[2].replacingOccurrences(of: ",", with: ".")) else { return nil }
-        return NowPlayingTrack(title: parts[0], artist: parts[1], position: pos, isPlaying: true, sourceApp: "Spotify")
-    }
-
-    private func queryAppleMusic() -> NowPlayingTrack? {
-        let script = """
-        tell application "Music"
-            if player state is playing then
-                return (name of current track) & "|||" & (artist of current track) & "|||" & (player position as string)
-            end if
-        end tell
-        """
-        guard let out = runAppleScript(script), !out.isEmpty else { return nil }
-        let parts = out.components(separatedBy: "|||")
-        guard parts.count == 3, let pos = Double(parts[2].replacingOccurrences(of: ",", with: ".")) else { return nil }
-        return NowPlayingTrack(title: parts[0], artist: parts[1], position: pos, isPlaying: true, sourceApp: "Apple Music")
     }
 
     private func fetchSyncedLyrics(artist: String, title: String, cacheKey: String) {
         if inFlightKeys.contains(cacheKey) { return }
         inFlightKeys.insert(cacheKey)
 
-        // Clean common remaster / feat suffixes for better lyric matches
         let cleanTitle = title.replacingOccurrences(of: #"\s*[\(\[].*?[\)\]]"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -393,7 +547,7 @@ final class MusicLyricsEngine {
         }
 
         var req = URLRequest(url: url, timeoutInterval: 8)
-        req.setValue("LiveVideoWallpaper/1.1 (macOS)", forHTTPHeaderField: "User-Agent")
+        req.setValue("LiveVideoWallpaper/1.2 (macOS)", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
             guard let self = self else { return }
@@ -428,29 +582,27 @@ final class MusicLyricsEngine {
 
     private func emitLine(for position: Double, lines: [LyricLine], trackInfo: String, fallbackTitle: String) {
         if lines.isEmpty {
+            let changed = (fallbackTitle != lastEmittedLine)
+            lastEmittedLine = fallbackTitle
             DispatchQueue.main.async {
-                self.onUpdate?("", fallbackTitle, "", trackInfo, true)
+                self.onUpdate?(fallbackTitle, "", trackInfo, true, changed)
             }
             return
         }
 
-        // Slight +0.25s lead feels super snappy with vocals
-        let t = position + 0.25
+        let t = position + 0.28
         var activeIdx = -1
         for (i, line) in lines.enumerated() {
-            if line.time <= t {
-                activeIdx = i
-            } else {
-                break
-            }
+            if line.time <= t { activeIdx = i } else { break }
         }
 
-        let prevText = activeIdx > 0 ? lines[activeIdx - 1].text : ""
-        let currText = activeIdx >= 0 ? lines[activeIdx].text : "•••"
+        let currText = activeIdx >= 0 ? lines[activeIdx].text : "♪  \(fallbackTitle)"
         let nextText = (activeIdx + 1) < lines.count ? lines[activeIdx + 1].text : ""
+        let changed = (currText != lastEmittedLine)
+        lastEmittedLine = currText
 
         DispatchQueue.main.async {
-            self.onUpdate?(prevText, currText, nextText, trackInfo, true)
+            self.onUpdate?(currText, nextText, trackInfo, true, changed)
         }
     }
 }
@@ -471,7 +623,7 @@ final class VideoWallpaperView: NSView {
         layer?.addSublayer(playerLayer)
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+    required init?(coder: NSCoder) { fatalError() }
 
     override func layout() {
         super.layout()
@@ -489,7 +641,7 @@ final class DesktopWallpaperWindow: NSWindow {
     override var canBecomeMain: Bool { false }
 }
 
-// MARK: - Automatic Codec Compatibility Helper (VP9 / AV1 / MKV / WebM -> Native HEVC)
+// MARK: - Automatic Codec Compatibility Helper
 
 enum VideoCompatibility {
     static var cacheDir: URL {
@@ -521,11 +673,7 @@ enum VideoCompatibility {
         for descObj in track.formatDescriptions {
             let desc = descObj as! CMFormatDescription
             let fourCC = fourCCString(CMFormatDescriptionGetMediaSubType(desc)).lowercased()
-            if allowedVideo.contains(fourCC) {
-                hasAllowedVideo = true
-            } else {
-                return false
-            }
+            if allowedVideo.contains(fourCC) { hasAllowedVideo = true } else { return false }
         }
         guard hasAllowedVideo else { return false }
 
@@ -627,21 +775,21 @@ enum VideoCompatibility {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windows: [DesktopWallpaperWindow] = []
-    private var rippleViews: [RippleOverlayView] = []
-    private var lyricsViews: [NeonLyricsOverlayView] = []
+    private var rippleViews: [BeatRippleOverlayView] = []
+    private var lyricsViews: [DynamicNeonLyricsView] = []
     private var queuePlayer: AVQueuePlayer?
     private var playerLooper: AVPlayerLooper?
     private var statusItem: NSStatusItem?
 
     private let lyricsEngine = MusicLyricsEngine()
-    private var mouseMonitor: Any?
+    private let beatDetector = AudioBeatDetector()
 
     private var sourceVideoURL: URL?
     private var playableVideoURL: URL?
     private var isConverting: Bool = false
     private var isPaused: Bool = false
     private var isMuted: Bool = true
-    private var ripplesEnabled: Bool = true
+    private var beatRipplesEnabled: Bool = true
     private var lyricsEnabled: Bool = true
     private var neonTheme: NeonTheme = .cyan
 
@@ -663,8 +811,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     init(initialVideoPath: String?) {
         super.init()
-        if defaults.object(forKey: "ripplesEnabled") != nil {
-            ripplesEnabled = defaults.bool(forKey: "ripplesEnabled")
+        if defaults.object(forKey: "beatRipplesEnabled") != nil {
+            beatRipplesEnabled = defaults.bool(forKey: "beatRipplesEnabled")
         }
         if defaults.object(forKey: "lyricsEnabled") != nil {
             lyricsEnabled = defaults.bool(forKey: "lyricsEnabled")
@@ -686,12 +834,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusBar()
         registerSystemObservers()
-        setupMouseRippleMonitor()
 
-        lyricsEngine.onUpdate = { [weak self] prev, curr, next, trackInfo, visible in
+        beatDetector.onBeatDrop = { [weak self] intensity in
+            guard let self = self, !self.isPaused else { return }
+            if self.beatRipplesEnabled {
+                for r in self.rippleViews {
+                    r.spawnBeatRipple(intensity: intensity)
+                }
+            }
+            if self.lyricsEnabled {
+                for l in self.lyricsViews {
+                    l.pulseOnBeat(intensity: intensity)
+                }
+            }
+        }
+        if beatRipplesEnabled {
+            beatDetector.start()
+        }
+
+        lyricsEngine.onUpdate = { [weak self] curr, next, trackInfo, visible, lineChanged in
             guard let self = self else { return }
-            for view in self.lyricsViews {
-                view.updateLyrics(prev: prev, current: curr, next: next, trackInfo: trackInfo, visible: visible && self.lyricsEnabled)
+            for (idx, view) in self.lyricsViews.enumerated() {
+                view.update(current: curr, next: next, trackInfo: trackInfo, visible: visible && self.lyricsEnabled)
+                // If live system audio capture permission isn't granted yet, fire a smooth ripple right when each new lyric hits!
+                if lineChanged && visible && self.beatRipplesEnabled && !self.beatDetector.hasLiveAudio && idx < self.rippleViews.count {
+                    self.rippleViews[idx].spawnBeatRipple(intensity: 0.72, origin: view.lastAnchorPoint)
+                }
             }
         }
         lyricsEngine.setEnabled(lyricsEnabled)
@@ -700,21 +868,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             loadAndApplyVideo(src)
         } else {
             chooseVideoFile()
-        }
-    }
-
-    private func setupMouseRippleMonitor() {
-        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown]) { [weak self] event in
-            guard let self = self, self.ripplesEnabled, !self.isPaused else { return }
-            let screenLoc = NSEvent.mouseLocation
-            let isClick = (event.type == .leftMouseDown)
-            for (idx, win) in self.windows.enumerated() where idx < self.rippleViews.count {
-                if win.frame.contains(screenLoc) {
-                    let localPt = CGPoint(x: screenLoc.x - win.frame.origin.x, y: screenLoc.y - win.frame.origin.y)
-                    self.rippleViews[idx].spawnRipple(at: localPt, isClick: isClick)
-                    break
-                }
-            }
         }
     }
 
@@ -801,12 +954,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             videoView.autoresizingMask = [.width, .height]
             root.addSubview(videoView)
 
-            let rippleView = RippleOverlayView(frame: root.bounds)
+            let rippleView = BeatRippleOverlayView(frame: root.bounds)
             rippleView.autoresizingMask = [.width, .height]
             rippleView.theme = neonTheme
             root.addSubview(rippleView)
 
-            let lyricsView = NeonLyricsOverlayView(frame: root.bounds)
+            let lyricsView = DynamicNeonLyricsView(frame: root.bounds)
             lyricsView.autoresizingMask = [.width, .height]
             lyricsView.applyTheme(neonTheme)
             root.addSubview(lyricsView)
@@ -819,10 +972,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lyricsViews.append(lyricsView)
         }
 
-        if !isPaused {
-            player.play()
-        }
-
+        if !isPaused { player.play() }
         updateMenuStates()
     }
 
@@ -845,11 +995,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func handleSleep() {
         queuePlayer?.pause()
         lyricsEngine.stop()
+        beatDetector.stop()
     }
 
     @objc private func handleWake() {
         if !isPaused { queuePlayer?.play() }
         if lyricsEnabled { lyricsEngine.start() }
+        if beatRipplesEnabled { beatDetector.start() }
     }
 
     // MARK: - Menu Bar
@@ -891,12 +1043,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        let ripItem = NSMenuItem(title: "Water Ripples Effect", action: #selector(toggleRipples), keyEquivalent: "r")
+        let ripItem = NSMenuItem(title: "Beat-Drop Ripples", action: #selector(toggleRipples), keyEquivalent: "r")
         ripItem.target = self
         menu.addItem(ripItem)
         self.ripplesMenuItem = ripItem
 
-        let lyrItem = NSMenuItem(title: "Neon Lyrics (Spotify / Apple Music)", action: #selector(toggleLyrics), keyEquivalent: "l")
+        let lyrItem = NSMenuItem(title: "Dynamic Neon Lyrics", action: #selector(toggleLyrics), keyEquivalent: "l")
         lyrItem.target = self
         menu.addItem(lyrItem)
         self.lyricsMenuItem = lyrItem
@@ -947,7 +1099,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         muteMenuItem?.isEnabled = hasVideo
         muteMenuItem?.title = isMuted ? "Unmute Video Audio" : "Mute Video Audio"
         pauseMenuItem?.title = isPaused ? "Resume Wallpaper" : "Pause Wallpaper"
-        ripplesMenuItem?.state = ripplesEnabled ? .on : .off
+        ripplesMenuItem?.state = beatRipplesEnabled ? .on : .off
         lyricsMenuItem?.state = lyricsEnabled ? .on : .off
         for (theme, item) in themeMenuItems {
             item.state = (theme == neonTheme) ? .on : .off
@@ -981,8 +1133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleRipples() {
-        ripplesEnabled.toggle()
-        defaults.set(ripplesEnabled, forKey: "ripplesEnabled")
+        beatRipplesEnabled.toggle()
+        defaults.set(beatRipplesEnabled, forKey: "beatRipplesEnabled")
+        if beatRipplesEnabled { beatDetector.start() } else { beatDetector.stop() }
         updateMenuStates()
     }
 
@@ -1025,7 +1178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func quitApp() {
-        if let m = mouseMonitor { NSEvent.removeMonitor(m) }
+        beatDetector.stop()
         lyricsEngine.stop()
         NSApp.terminate(nil)
     }

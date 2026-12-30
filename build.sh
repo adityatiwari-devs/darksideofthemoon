@@ -16,6 +16,8 @@ swiftc -O \
   -framework AVFoundation \
   -framework QuartzCore \
   -framework CoreGraphics \
+  -framework CoreMedia \
+  -framework ScreenCaptureKit \
   -framework UniformTypeIdentifiers \
   "$SCRIPT_DIR/Sources/main.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"

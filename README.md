@@ -11,14 +11,14 @@ A tiny, zero-dependency native macOS menu bar app written in **Swift + AVFoundat
 - **Hardware-Accelerated 4K Playback** — uses Apple's native `AVFoundation` video decoder (~0.5% CPU, ~0.5% RAM on Apple Silicon).
 - **Multi-Monitor & All Spaces** — stays pinned directly behind your desktop icons across Mission Control, Spaces, and display changes.
 - **Sleep / Wake Aware** — automatically pauses playback when your Mac or display sleeps and resumes cleanly on wake.
-- **Interactive Water Ripples** — moving or clicking your mouse on the desktop triggers smooth, GPU-composited neon water ripples across your live wallpaper.
-- **Synced Neon Music Lyrics (Spotify & Apple Music)** — automatically detects the track playing in Spotify or Apple Music, fetches timestamped lyrics from LRCLIB, and floats glowing neon lyrics right on your desktop (with 4 neon color themes: Cyan Electric, Magenta Pulse, Warm Gold, Pure White).
+- **Beat-Drop Shockwave Ripples** — listens to live system audio bass energy via `ScreenCaptureKit` (no cursor ripples!) and fires glowing neon shockwave ripples across your desktop on every beat drop.
+- **Dynamic Floating Neon Lyrics (Spotify & Apple Music)** — reads live playback from Spotify or Apple Music, fetches synced lyrics from LRCLIB, and floats dual-layer glowing neon lyrics dynamically across the screen with kinetic drift and beat-reactive pulse (4 neon themes: Cyan Electric, Magenta Pulse, Warm Gold, Pure White).
 - **Clean Menu Bar Controls** — no Dock icon (`LSUIElement`), controlled from a single icon in your top-right menu bar:
   - Choose Video File… (`⌘O`)
   - Pause / Resume Wallpaper (`⌘P`)
   - Mute / Unmute Video Audio (`⌘M`, muted by default)
-  - Water Ripples Effect (`⌘R`)
-  - Neon Lyrics (Spotify / Apple Music) (`⌘L`)
+  - Beat-Drop Ripples (`⌘R`)
+  - Dynamic Neon Lyrics (`⌘L`)
   - Neon Color theme selector
   - Launch at Login toggle
   - Quit (`⌘Q`)
