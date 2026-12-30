@@ -172,21 +172,16 @@ function storm(now){const dt=Math.min(.05,(now-last)/1000);last=now;
  if(bolt){bolt.visible=a<400;bolt.material.opacity=fl}}
 
 // ============================================================================
-// LIQUID GLASS RAINDROP LYRICS ENGINE (Rendered INSIDE EffectComposer!)
+// DYNAMIC 3D REVOLVING TRANSPARENT LIQUID GLASS LYRICS (Refracts Prism Light!)
 // ============================================================================
 
-const PHRASE_PALETTE = [
-  [1.00, 0.28, 0.26], // Crimson Red
-  [0.32, 0.78, 1.00], // Ice Cyan-Blue
-  [1.00, 0.56, 0.22], // Warm Amber-Orange
-  [0.64, 0.44, 1.00], // Electric Violet
-  [0.34, 0.92, 0.48], // Emerald Green
-  [1.00, 0.85, 0.54]  // Champagne Gold
-];
-
-// High-DPI offscreen canvases for sharp text mask & smooth blurred bevel height-field
+// Fixed Retina-sharp offscreen canvases for whole-word sharp mask & rounded bevel height-field
+const LYRIC_TEX_W = 1408;
+const LYRIC_TEX_H = 512;
 const sharpCanvas = document.createElement('canvas');
 const heightCanvas = document.createElement('canvas');
+sharpCanvas.width = LYRIC_TEX_W;  sharpCanvas.height = LYRIC_TEX_H;
+heightCanvas.width = LYRIC_TEX_W; heightCanvas.height = LYRIC_TEX_H;
 const sharpCtx = sharpCanvas.getContext('2d');
 const heightCtx = heightCanvas.getContext('2d');
 const sharpTex = new T.CanvasTexture(sharpCanvas);
@@ -194,25 +189,126 @@ const heightTex = new T.CanvasTexture(heightCanvas);
 sharpTex.minFilter = T.LinearFilter; sharpTex.magFilter = T.LinearFilter;
 heightTex.minFilter = T.LinearFilter; heightTex.magFilter = T.LinearFilter;
 
+// Dedicated 3D scene + RenderTarget projecting the revolving curved lyric glass ribbon through the live camera!
+const lyricScene = new T.Scene();
+let lyricMaskRT = new T.WebGLRenderTarget(1280, 800, {
+  minFilter: T.LinearFilter,
+  magFilter: T.LinearFilter,
+  format: T.RGBAFormat,
+  depthBuffer: false,
+  stencilBuffer: false
+});
+
+// Gently curved 3D glass ribbon that wraps & revolves organically around the pyramid
+const ribbonGeo = new T.PlaneGeometry(5.8, 2.1, 24, 2);
+{
+  const pos = ribbonGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    // Subtle concave arc wrapping around the pyramid core
+    pos.setZ(i, -(x * x) * 0.042);
+  }
+  pos.needsUpdate = true;
+}
+const lyricRibbonMat = new T.ShaderMaterial({
+  uniforms: {
+    tSharp:  { value: sharpTex },
+    tHeight: { value: heightTex }
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tSharp;
+    uniform sampler2D tHeight;
+    varying vec2 vUv;
+    void main() {
+      float s = texture2D(tSharp, vUv).a;
+      float h = texture2D(tHeight, vUv).a;
+      gl_FragColor = vec4(s, h, 0.0, 1.0);
+    }
+  `,
+  transparent: false,
+  depthTest: false,
+  depthWrite: false,
+  side: T.DoubleSide
+});
+const lyricMesh = new T.Mesh(ribbonGeo, lyricRibbonMat);
+lyricScene.add(lyricMesh);
+
 let safeInsets = { top: 44, bottom: 112, left: 24, right: 24 };
 let lyricState = {
   enabled: true,
   visible: false,
   trackKey: '',
   phraseId: -1,
-  colorIndex: 0,
   words: [],          // [{ text, startTime, endTime }]
   lineEnd: 0,
   songPos: 0,
   lastUpdatePerf: 0,
   isPlaying: false,
   fadeAlpha: 0,
-  phraseColor: PHRASE_PALETTE[0],
-  // Active layout lines: [{ words: [{ text, startTime, x, w }], y, totalW }]
+  orbitPhase: 0.45,
+  orbitDir: 1,
+  orbitTilt: 0.06,
+  orbitElev: 2.35,
+  // Active layout lines: [{ words: [{ text, startTime, x, y, cx, cy }], y }]
   lines: [],
-  boundsNorm: [0.2, 0.1, 0.8, 0.35], // [minX, minY, maxX, maxY] in UV space (0=bottom, 1=top)
+  boundsNorm: [0.1, 0.15, 0.9, 0.85], // dynamically projected from 3D lyricMesh every frame!
   needsCanvasRedraw: true
 };
+
+// Project 3D revolving lyric ribbon into screen UV bounds & smoothly orbit around any angle of the pyramid!
+const _projCorners = [
+  new T.Vector3(-2.9, -1.05, -0.36), new T.Vector3(2.9, -1.05, -0.36),
+  new T.Vector3(-2.9,  1.05, -0.36), new T.Vector3(2.9,  1.05, -0.36),
+  new T.Vector3( 0.0,  0.0,   0.05), new T.Vector3(0.0,  1.05,  0.05),
+  new T.Vector3( 0.0, -1.05,  0.05)
+];
+const _tmpV = new T.Vector3();
+
+function updateLyricOrbit(nowMs, dt) {
+  const t = nowMs * 0.001;
+  // Smooth continuous revolution sweeping dynamically around the pyramid (left white beam -> apex -> right rainbow fan!)
+  lyricState.orbitPhase += dt * 0.24 * lyricState.orbitDir;
+  // Sweep smoothly across a wide 3D orbital arc around the pyramid without ever flipping backwards
+  const az = Math.sin(lyricState.orbitPhase) * 1.08;
+  const radius = 3.9 + 0.65 * Math.cos(lyricState.orbitPhase * 1.4);
+  const elev = 2.05 + 1.05 * Math.sin(lyricState.orbitPhase * 0.85 + 0.7) + 0.22 * Math.cos(t * 0.9);
+
+  // Position in 3D space revolving around pyramid center (0, 1.5, 0)
+  const px = Math.sin(az) * radius;
+  const pz = Math.cos(az) * radius * 0.72 + 0.85;
+  const py = Math.max(1.15, Math.min(3.55, elev));
+
+  lyricMesh.position.set(px, py, pz);
+  lyricMesh.lookAt(cam.position);
+  // Subtle dynamic 3D orbital banking & yaw perspective so it feels truly revolving in 3D space!
+  lyricMesh.rotateY(-az * 0.24);
+  lyricMesh.rotateX(Math.sin(t * 0.65) * 0.09);
+  lyricMesh.rotateZ(Math.sin(lyricState.orbitPhase * 1.2) * 0.075 + lyricState.orbitTilt * 0.4);
+  lyricMesh.updateMatrixWorld(true);
+
+  // Project 3D bounding corners into screen UV [0..1] for fast shader culling & droplet tracking
+  let minU = 1, maxU = 0, minV = 1, maxV = 0;
+  for (let i = 0; i < _projCorners.length; i++) {
+    _tmpV.copy(_projCorners[i]).applyMatrix4(lyricMesh.matrixWorld).project(cam);
+    const u = _tmpV.x * 0.5 + 0.5;
+    const v = _tmpV.y * 0.5 + 0.5;
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+  }
+  lyricState.boundsNorm[0] = Math.max(0.0, minU - 0.04);
+  lyricState.boundsNorm[1] = Math.max(0.0, minV - 0.04);
+  lyricState.boundsNorm[2] = Math.min(1.0, maxU + 0.04);
+  lyricState.boundsNorm[3] = Math.min(1.0, maxV + 0.04);
+}
 
 // Sliding water droplets state (gravity-driven droplets sliding over the lyric glass region)
 const MAX_DROPS = 16;
@@ -264,25 +360,20 @@ function isDevanagari(str) {
 }
 
 function layoutPhraseWords(words) {
-  const cw = sharpCanvas.width;
-  const ch = sharpCanvas.height;
-  if (!words || words.length === 0 || cw === 0 || ch === 0) {
+  const cw = LYRIC_TEX_W;
+  const ch = LYRIC_TEX_H;
+  if (!words || words.length === 0) {
     lyricState.lines = [];
     return;
   }
 
   const fullText = words.map(w => w.text).join(' ');
   const hindi = isDevanagari(fullText);
-  const dpr = R.getPixelRatio();
 
-  // Bold rounded typography — scales gracefully for 1..4 short centered lines
-  // Strictly clears menu bar + notch (topPad) AND prism apex (~26.8% from top)!
-  const topPad = (Math.max(safeInsets.top, 40) + 14) * dpr;
-  const maxBottomY = ch * 0.242;
-  const safeBoxH = Math.max(80 * dpr, maxBottomY - topPad);
-
-  const basePx = Math.round(Math.min(Math.max(cw * 0.032, 32 * dpr), 58 * dpr));
-  let fontSize = words.length > 10 ? Math.round(basePx * 0.84) : basePx;
+  // Bold rounded typography centered cleanly inside the 3D curved glass ribbon (1408 x 512)
+  const padX = 96;
+  const safeBoxH = ch - 96;
+  let fontSize = words.length > 10 ? 84 : 102;
 
   const makeFontSpec = (sz) => hindi
     ? `700 ${sz}px "Kohinoor Devanagari", "Devanagari Sangam MN", "Noto Sans Devanagari", ui-rounded, sans-serif`
@@ -291,7 +382,7 @@ function layoutPhraseWords(words) {
   const wrapLines = (sz) => {
     sharpCtx.font = makeFontSpec(sz);
     const spW = sharpCtx.measureText(' ').width * (hindi ? 1.15 : 1.05);
-    const maxLineW = Math.min(cw * 0.48, 960 * dpr);
+    const maxLineW = cw - padX * 2;
     const targetPerLine = words.length <= 3 ? words.length : Math.ceil(words.length / Math.min(4, Math.max(2, Math.ceil(words.length / 3))));
     const raw = [];
     let cur = [], cwAcc = 0;
@@ -316,10 +407,9 @@ function layoutPhraseWords(words) {
   let lineHeight = Math.round(fontSize * (hindi ? 1.32 : 1.14));
   let totalH = wrapped.lines.length * lineHeight;
 
-  // Shrink slightly if a 2-4 line phrase would approach the prism apex!
-  if (totalH > safeBoxH * 0.94) {
-    const shrink = Math.max(0.62, (safeBoxH * 0.92) / totalH);
-    fontSize = Math.max(Math.round(22 * dpr), Math.round(fontSize * shrink));
+  if (totalH > safeBoxH * 0.92) {
+    const shrink = Math.max(0.56, (safeBoxH * 0.90) / totalH);
+    fontSize = Math.max(48, Math.round(fontSize * shrink));
     wrapped = wrapLines(fontSize);
     lineHeight = Math.round(fontSize * (hindi ? 1.32 : 1.14));
     totalH = wrapped.lines.length * lineHeight;
@@ -327,11 +417,9 @@ function layoutPhraseWords(words) {
 
   const fontSpec = makeFontSpec(fontSize);
   const { lines, spaceW } = wrapped;
-  const startY = topPad + Math.max(0, (safeBoxH - totalH) * 0.45) + fontSize * 0.86;
+  const startY = (ch - totalH) * 0.5 + fontSize * 0.84;
 
-  let minX = cw, maxX = 0, minY = ch, maxY = 0;
   const positioned = [];
-
   for (let li = 0; li < lines.length; li++) {
     const ln = lines[li];
     const y = startY + li * lineHeight;
@@ -340,10 +428,6 @@ function layoutPhraseWords(words) {
     for (let wi = 0; wi < ln.items.length; wi++) {
       const it = ln.items[wi];
       outWords.push({ ...it, x, y, cx: x + it.width * 0.5, cy: y - fontSize * 0.32 });
-      minX = Math.min(minX, x);
-      maxX = Math.max(maxX, x + it.width);
-      minY = Math.min(minY, y - fontSize * 1.05);
-      maxY = Math.max(maxY, y + fontSize * 0.35);
       x += it.width + spaceW;
     }
     positioned.push({ words: outWords, y });
@@ -352,14 +436,6 @@ function layoutPhraseWords(words) {
   lyricState.fontSpec = fontSpec;
   lyricState.fontSize = fontSize;
   lyricState.lines = positioned;
-
-  // Convert canvas bounds (Y-down) to WebGL UV bounds (Y-up)
-  lyricState.boundsNorm = [
-    Math.max(0.05, minX / cw),
-    Math.max(0.15, 1.0 - maxY / ch),
-    Math.min(0.95, maxX / cw),
-    Math.min(0.95, 1.0 - minY / ch)
-  ];
   initDrops();
 }
 
@@ -438,18 +514,16 @@ function renderLyricsCanvases(nowPerf) {
   heightTex.needsUpdate = true;
 }
 
-// ---- Liquid Glass + Raindrops Post-Processing ShaderPass (Inside EffectComposer!) ----
+// ---- Transparent Prism-Refracting Liquid Glass + Raindrops ShaderPass (Inside EffectComposer!) ----
 const LiquidGlassShader = {
   uniforms: {
     tDiffuse:     { value: null },
-    tSharp:       { value: sharpTex },
-    tHeight:      { value: heightTex },
+    tMask:        { value: lyricMaskRT.texture },
     uResolution:  { value: new T.Vector2(1920, 1080) },
     uTime:        { value: 0 },
     uFlash:       { value: 0 },
-    uPhraseColor: { value: new T.Color(1.0, 0.28, 0.26) },
     uActiveAlpha: { value: 0 },
-    uBounds:      { value: new T.Vector4(0.2, 0.6, 0.8, 0.9) },
+    uBounds:      { value: new T.Vector4(0.1, 0.15, 0.9, 0.85) },
     uDrops:       { value: Array.from({ length: MAX_DROPS }, () => new T.Vector4(0, 0, 0.005, 0)) }
   },
   vertexShader: `
@@ -461,12 +535,10 @@ const LiquidGlassShader = {
   `,
   fragmentShader: `
     uniform sampler2D tDiffuse;
-    uniform sampler2D tSharp;
-    uniform sampler2D tHeight;
+    uniform sampler2D tMask;
     uniform vec2 uResolution;
     uniform float uTime;
     uniform float uFlash;
-    uniform vec3 uPhraseColor;
     uniform float uActiveAlpha;
     uniform vec4 uBounds;
     uniform vec4 uDrops[${MAX_DROPS}];
@@ -485,9 +557,9 @@ const LiquidGlassShader = {
         return;
       }
 
-      // Fast early-out outside padded lyric region for smooth Retina 60 FPS performance!
-      if (vUv.x < uBounds.x - 0.12 || vUv.x > uBounds.z + 0.12 ||
-          vUv.y < uBounds.y - 0.14 || vUv.y > uBounds.w + 0.12) {
+      // Fast early-out outside padded projected 3D lyric ribbon bounds
+      if (vUv.x < uBounds.x - 0.10 || vUv.x > uBounds.z + 0.10 ||
+          vUv.y < uBounds.y - 0.12 || vUv.y > uBounds.w + 0.10) {
         gl_FragColor = sceneCol;
         return;
       }
@@ -502,17 +574,17 @@ const LiquidGlassShader = {
       float dropDark = 0.0;
       float dropMask = 0.0;
 
-      // Check local proximity to text so droplets cling naturally on & around letters
-      float nearText = texture2D(tHeight, vUv).a;
+      // tMask.r = sharp letter mask, tMask.g = smooth rounded bevel height-field
+      float nearText = texture2D(tMask, vUv).g;
       float wideHalo = (
-        texture2D(tHeight, vUv + vec2( 0.012,  0.012)).a +
-        texture2D(tHeight, vUv + vec2(-0.012,  0.012)).a +
-        texture2D(tHeight, vUv + vec2( 0.012, -0.012)).a +
-        texture2D(tHeight, vUv + vec2(-0.012, -0.012)).a
+        texture2D(tMask, vUv + vec2( 0.012,  0.012)).g +
+        texture2D(tMask, vUv + vec2(-0.012,  0.012)).g +
+        texture2D(tMask, vUv + vec2( 0.012, -0.012)).g +
+        texture2D(tMask, vUv + vec2(-0.012, -0.012)).g
       ) * 0.25;
       float dropletZone = smoothstep(0.01, 0.22, max(nearText, wideHalo));
 
-      // Layer A: Procedural beaded condensation micro-droplets on & around letter strokes
+      // Layer A: Procedural beaded condensation micro-droplets clinging on & around letter strokes
       if (dropletZone > 0.01) {
         vec2 gridUV = vec2(vUv.x * aspect, vUv.y) * 58.0;
         vec2 cell = floor(gridUV);
@@ -521,7 +593,6 @@ const LiquidGlassShader = {
         if (r1 > 0.42) {
           vec2 off = (vec2(hash12(cell + 13.1), hash12(cell + 29.7)) - 0.5) * 0.55;
           vec2 dv = f - off;
-          // Slightly vertically elongated tear-shaped droplet
           dv.y *= 0.84;
           float r = 0.14 + 0.17 * hash12(cell + 47.3);
           float d = length(dv);
@@ -533,18 +604,17 @@ const LiquidGlassShader = {
             vec3 L = normalize(vec3(-0.55, 0.72, 0.45));
             dropSpec += pow(max(dot(dn, L), 0.0), 22.0) * 1.15 * w;
             dropRim  += pow(1.0 - max(dn.z, 0.0), 2.5) * 0.55 * w;
-            dropDark += smoothstep(0.2, 0.9, -dot(dn.xy, L.xy)) * 0.30 * w;
+            dropDark += smoothstep(0.2, 0.9, -dot(dn.xy, L.xy)) * 0.26 * w;
             dropMask = max(dropMask, w);
           }
         }
       }
 
-      // Layer B: Larger gravity-sliding & dripping water droplets (magnify & bend text + background!)
+      // Layer B: Larger gravity-sliding & dripping water droplets
       for (int i = 0; i < ${MAX_DROPS}; i++) {
         vec4 dr = uDrops[i];
         vec2 diff = vUv - dr.xy;
         diff.x *= aspect;
-        // Elongated vertical teardrop shape for sliding drops
         vec2 td = vec2(diff.x, diff.y * 0.76);
         float rad = dr.z;
         float dist = length(td);
@@ -552,46 +622,43 @@ const LiquidGlassShader = {
           float z = sqrt(max(0.0, rad * rad - dist * dist)) / max(rad, 0.0001);
           vec3 dn = normalize(vec3(td.x / rad, td.y / rad, z * 0.75));
           float w = smoothstep(rad, rad * 0.6, dist) * (0.35 + 0.65 * dropletZone) * uActiveAlpha;
-          // Spherical lens magnification + refraction bending both text & background
           dropRefract -= dn.xy * 0.0095 * w;
           vec3 L = normalize(vec3(-0.55, 0.72, 0.45));
           dropSpec += pow(max(dot(dn, L), 0.0), 28.0) * 1.45 * w;
           dropRim  += pow(1.0 - max(dn.z, 0.0), 2.2) * 0.72 * w;
-          dropDark += smoothstep(0.15, 0.85, -dot(dn.xy, L.xy)) * 0.38 * w;
+          dropDark += smoothstep(0.15, 0.85, -dot(dn.xy, L.xy)) * 0.34 * w;
           dropMask = max(dropMask, w);
         } else if (dr.w > 0.001 && diff.y > 0.0 && diff.y < dr.w && abs(diff.x) < rad * 0.36) {
-          // Subtle wet sliding trail left behind a dripping droplet
           float trailFade = (1.0 - diff.y / dr.w) * (1.0 - abs(diff.x) / (rad * 0.36));
           dropRefract.x -= (diff.x / max(rad, 0.001)) * 0.0016 * trailFade * dropletZone * uActiveAlpha;
           dropSpec += 0.14 * trailFade * dropletZone * uActiveAlpha;
         }
       }
 
-      // ---- 2. Sample Text Mask through Droplet Lens (gentle magnification so letter strokes stay 100% crisp!) ----
-      vec2 textUv = clamp(vUv + dropRefract * 0.30, 0.0, 1.0);
-      float maskSharp  = texture2D(tSharp,  textUv).a;
-      float maskHeight = texture2D(tHeight, textUv).a;
+      // ---- 2. Sample Projected 3D Text Mask through Droplet Lens ----
+      vec2 textUv = clamp(vUv + dropRefract * 0.28, 0.0, 1.0);
+      vec2 maskRG = texture2D(tMask, textUv).rg;
+      float maskSharp  = maskRG.r;
+      float maskHeight = maskRG.g;
 
-      // ---- 3. Derive Two-Scale 3D Liquid Glass Surface Normals from Text Height-Field ----
-      // Wide gradient gives convex liquid-dome curvature across strokes; fine gradient gives crisp bevel rim!
+      // ---- 3. Derive Two-Scale 3D Liquid Glass Surface Normals from Height-Field ----
       vec2 stepFine = texel * 2.2;
       vec2 stepWide = texel * 6.5;
-      float hL = texture2D(tHeight, textUv - vec2(stepFine.x, 0.0)).a;
-      float hR = texture2D(tHeight, textUv + vec2(stepFine.x, 0.0)).a;
-      float hD = texture2D(tHeight, textUv - vec2(0.0, stepFine.y)).a;
-      float hU = texture2D(tHeight, textUv + vec2(0.0, stepFine.y)).a;
-      float wL = texture2D(tHeight, textUv - vec2(stepWide.x, 0.0)).a;
-      float wR = texture2D(tHeight, textUv + vec2(stepWide.x, 0.0)).a;
-      float wD = texture2D(tHeight, textUv - vec2(0.0, stepWide.y)).a;
-      float wU = texture2D(tHeight, textUv + vec2(0.0, stepWide.y)).a;
+      float hL = texture2D(tMask, textUv - vec2(stepFine.x, 0.0)).g;
+      float hR = texture2D(tMask, textUv + vec2(stepFine.x, 0.0)).g;
+      float hD = texture2D(tMask, textUv - vec2(0.0, stepFine.y)).g;
+      float hU = texture2D(tMask, textUv + vec2(0.0, stepFine.y)).g;
+      float wL = texture2D(tMask, textUv - vec2(stepWide.x, 0.0)).g;
+      float wR = texture2D(tMask, textUv + vec2(stepWide.x, 0.0)).g;
+      float wD = texture2D(tMask, textUv - vec2(0.0, stepWide.y)).g;
+      float wU = texture2D(tMask, textUv + vec2(0.0, stepWide.y)).g;
       vec2 grad = vec2(hR - hL, hU - hD) * 0.62 + vec2(wR - wL, wU - wD) * 0.38;
-      vec3 glassN = normalize(vec3(-grad.x * 3.2, -grad.y * 3.2, 0.52));
+      vec3 glassN = normalize(vec3(-grad.x * 3.5, -grad.y * 3.5, 0.48));
 
-      // ---- 4. Clamped Scene Refraction + Subtle RGB Chromatic Fringing through Liquid Glass ----
-      // Limit distortion inside letter strokes so Hindi & English letters stay effortless to read!
-      vec2 glassOffset = clamp(glassN.xy * 0.011, vec2(-0.009), vec2(0.009));
+      // ---- 4. Clamped Live-Scene Refraction + Prism Dispersion Fringing through Clear Glass ----
+      vec2 glassOffset = clamp(glassN.xy * 0.013, vec2(-0.011), vec2(0.011));
       vec2 totalRefract = glassOffset * maskSharp + dropRefract;
-      vec2 fringe = glassN.xy * 0.0024 * maskSharp;
+      vec2 fringe = glassN.xy * 0.0028 * maskSharp;
 
       vec3 refractedScene = vec3(
         texture2D(tDiffuse, clamp(vUv + totalRefract + fringe, 0.0, 1.0)).r,
@@ -599,47 +666,58 @@ const LiquidGlassShader = {
         texture2D(tDiffuse, clamp(vUv + totalRefract - fringe, 0.0, 1.0)).b
       );
 
-      // ---- 5. Beam & Rainbow Light Pickup (letters absorb nearby & rising prism beam/rainbow colours!) ----
-      vec3 nearbyLight = (
-        texture2D(tDiffuse, clamp(vUv + vec2( 0.035,  0.00), 0.0, 1.0)).rgb +
-        texture2D(tDiffuse, clamp(vUv + vec2(-0.035,  0.00), 0.0, 1.0)).rgb +
-        texture2D(tDiffuse, clamp(vUv + vec2( 0.00,  -0.06), 0.0, 1.0)).rgb +
-        texture2D(tDiffuse, clamp(vUv + vec2( 0.04,  -0.14), 0.0, 1.0)).rgb * 0.65 +
-        refractedScene
-      ) * 0.22;
-      float beamEnergy = clamp(max(nearbyLight.r, max(nearbyLight.g, nearbyLight.b)) * 1.55, 0.0, 1.0);
+      // ---- 5. 100% Prism-Driven Light Gather (ALL letter color comes ONLY from the prism & rainbow!) ----
+      // Sample both the immediate scene behind the letter AND light streaming upward/outward from the prism & rainbow
+      vec2 toPrism = normalize(vec2(0.58, 0.44) - vUv + vec2(0.0001));
+      vec3 s0 = refractedScene;
+      vec3 s1 = texture2D(tDiffuse, clamp(vUv + vec2( 0.035, -0.02), 0.0, 1.0)).rgb;
+      vec3 s2 = texture2D(tDiffuse, clamp(vUv + vec2(-0.035, -0.02), 0.0, 1.0)).rgb;
+      vec3 s3 = texture2D(tDiffuse, clamp(vUv + vec2( 0.00,  -0.08), 0.0, 1.0)).rgb;
+      vec3 s4 = texture2D(tDiffuse, clamp(vUv + vec2( 0.00,  -0.16), 0.0, 1.0)).rgb;
+      vec3 s5 = texture2D(tDiffuse, clamp(vUv + toPrism * 0.12,      0.0, 1.0)).rgb;
+      vec3 s6 = texture2D(tDiffuse, clamp(vUv + toPrism * 0.24,      0.0, 1.0)).rgb;
 
-      // ---- 6. Apple Liquid Glass Optical Shading + Vibrant Translucent Body + Lightning Edge Flash ----
-      float fresnel = pow(clamp(1.0 - glassN.z, 0.0, 1.0), 1.45);
+      // Peak-weighted gather so bright refracted rainbow rays & white beam illuminate clear glass vividly!
+      vec3 avgGather = (s0 * 1.5 + s1 + s2 + s3 * 1.15 + s4 * 0.95 + s5 * 1.05 + s6 * 0.85) / 7.5;
+      vec3 peakGather = max(max(max(s0, s3 * 0.92), max(s4 * 0.82, s5 * 0.88)), s6 * 0.72);
+      vec3 prismGather = mix(avgGather, peakGather, 0.62);
+
+      // Enhance optical dispersion saturation strictly from the gathered live prism/rainbow light
+      float pLum = dot(prismGather, vec3(0.299, 0.587, 0.114));
+      vec3 prismColor = mix(vec3(pLum), prismGather, 1.48);
+      float prismEnergy = clamp(max(prismColor.r, max(prismColor.g, prismColor.b)) * 2.15, 0.0, 1.0);
+
+      // ---- 6. Crystal-Clear Transparent Apple Liquid Glass (NO artificial phrase tint!) ----
+      float fresnel = pow(clamp(1.0 - glassN.z, 0.0, 1.0), 1.38);
       vec3 keyDir = normalize(vec3(-0.42, 0.78, 0.46));
       float spec = pow(max(dot(glassN, keyDir), 0.0), 16.0);
-      // Subtle top-lit liquid-glass dome highlight inside each stroke so letters look plump & luminous
       float domeLight = clamp(0.5 + 0.5 * glassN.y, 0.0, 1.0);
 
-      // Soft matching outer glow around the phrase (never washes out the sharp letter shapes!)
-      float outerGlowMask = max(0.0, maskHeight - maskSharp * 0.62);
-      vec3 glowTint = mix(uPhraseColor, nearbyLight * 1.35 + uPhraseColor * 0.45, beamEnergy * 0.55);
-      vec3 softGlow = glowTint * outerGlowMask * (0.58 + beamEnergy * 0.35 + uFlash * 0.28);
+      // Subtle optical caustic halo colored ONLY by gathered prism/rainbow light & lightning
+      float outerGlowMask = max(0.0, maskHeight - maskSharp * 0.64);
+      vec3 neutralGlass = vec3(0.86, 0.93, 1.00);
+      vec3 glassLight = mix(neutralGlass * 0.26, prismColor * 1.55, prismEnergy);
+      vec3 softGlow = glassLight * outerGlowMask * (0.40 + prismEnergy * 0.68 + uFlash * 0.35);
 
-      // Letter body: vibrant translucent Liquid Glass tint + refracted live scene + bright rim + specular
-      vec3 letterTint = mix(uPhraseColor, uPhraseColor * 0.60 + nearbyLight * 1.15, beamEnergy * 0.65);
-      vec3 coreFill = letterTint * (0.68 + 0.26 * domeLight + beamEnergy * 0.32);
-      vec3 glassBody = refractedScene * (0.52 + 0.26 * (1.0 - fresnel))
-                     + coreFill
-                     + mix(letterTint * 0.35 + vec3(0.68), vec3(0.96, 0.98, 1.0), 0.65) * (fresnel * (0.64 + uFlash * 1.15))
-                     + vec3(1.0, 0.99, 1.0) * (spec * 0.62);
+      // Transparent Liquid Glass body: live refracted background passes straight through,
+      // catching vivid internal prism/rainbow caustics, bright Fresnel glass rim, and glossy specular!
+      vec3 rimCol = mix(vec3(0.90, 0.95, 1.0), prismColor * 1.45 + vec3(0.32), prismEnergy * 0.90);
+      vec3 glassBody = refractedScene * (0.95 + 0.38 * prismEnergy)
+                     + prismColor * (0.58 + 0.34 * domeLight) * prismEnergy
+                     + neutralGlass * (0.11 + 0.09 * domeLight)
+                     + rimCol * (fresnel * (0.86 + prismEnergy * 0.45 + uFlash * 1.25))
+                     + vec3(1.0, 0.99, 1.0) * (spec * (0.76 + uFlash * 0.45));
 
-      // Slight dark edge contrast inside droplets so water beads look tactile & 3D
-      glassBody *= (1.0 - dropDark * 0.28);
+      glassBody *= (1.0 - dropDark * 0.26);
 
-      // Composite: background (refracted by droplets outside letters too!) + soft phrase glow + liquid glass letters + raindrop glints
-      vec3 bgWithDrops = mix(sceneCol.rgb, refractedScene * (1.0 - dropDark * 0.22), dropMask * 0.90);
+      // Composite: transparent glass letters blend smoothly so background & rainbow shine right through!
+      vec3 bgWithDrops = mix(sceneCol.rgb, refractedScene * (1.0 - dropDark * 0.20), dropMask * 0.90);
       vec3 outCol = bgWithDrops + softGlow;
-      outCol = mix(outCol, glassBody, clamp(maskSharp * 0.95, 0.0, 1.0));
+      outCol = mix(outCol, glassBody, clamp(maskSharp * (0.82 + 0.14 * fresnel + 0.08 * prismEnergy), 0.0, 0.96));
 
-      // Crisp specular pinpoint highlights & lightning glints on water droplets
-      vec3 dropGlowCol = mix(vec3(0.90, 0.96, 1.0), glowTint * 0.5 + vec3(0.55), 0.42);
-      outCol += dropGlowCol * (dropSpec * (0.95 + uFlash * 0.95) + dropRim * (0.36 + uFlash * 0.78));
+      // Crystal-clear water droplet specular glints & prism-tinted rims
+      vec3 dropGlowCol = mix(vec3(0.92, 0.97, 1.0), prismColor * 1.2 + vec3(0.35), prismEnergy * 0.70);
+      outCol += dropGlowCol * (dropSpec * (0.95 + uFlash * 0.95) + dropRim * (0.38 + uFlash * 0.80));
 
       gl_FragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
     }
@@ -651,9 +729,8 @@ const comp = new T.EffectComposer(R);
 comp.addPass(new T.RenderPass(scene, cam));
 comp.addPass(new T.UnrealBloomPass(new T.Vector2(1, 1), 0.36, 0.5, 0.55));
 const liquidPass = new T.ShaderPass(LiquidGlassShader);
-// Bind live CanvasTextures directly (ShaderPass clones uniforms on construction!)
-liquidPass.uniforms.tSharp.value = sharpTex;
-liquidPass.uniforms.tHeight.value = heightTex;
+// Bind live projected 3D mask RenderTarget directly (ShaderPass clones uniforms on construction!)
+liquidPass.uniforms.tMask.value = lyricMaskRT.texture;
 comp.addPass(liquidPass);
 
 let far = 1, t0 = performance.now(), intro = true;
@@ -671,16 +748,10 @@ function size() {
   far = Math.max(1, 1.3 / cam.aspect);
   if (!intro) cam.position.sub(ctl.target).setLength(13 * far).add(ctl.target);
 
-  sharpCanvas.width = Math.round(w * dpr);
-  sharpCanvas.height = Math.round(h * dpr);
-  heightCanvas.width = sharpCanvas.width;
-  heightCanvas.height = sharpCanvas.height;
-  // Re-upload resized canvas backing stores cleanly to WebGL
-  sharpTex.dispose();
-  heightTex.dispose();
-  sharpTex.needsUpdate = true;
-  heightTex.needsUpdate = true;
-  liquidPass.uniforms.uResolution.value.set(sharpCanvas.width, sharpCanvas.height);
+  const rw = Math.round(w * dpr), rh = Math.round(h * dpr);
+  lyricMaskRT.setSize(rw, rh);
+  liquidPass.uniforms.tMask.value = lyricMaskRT.texture;
+  liquidPass.uniforms.uResolution.value.set(rw, rh);
 
   if (lyricState.words.length > 0) {
     layoutPhraseWords(lyricState.words);
@@ -766,13 +837,8 @@ window.updateLyricState = function(payload) {
     lyricState.phraseId = payload.phraseId;
     lyricState.words = payload.words || [];
     lyricState.lineEnd = payload.lineEnd || 0;
-    lyricState.colorIndex = Math.abs(payload.phraseId || 0) % PHRASE_PALETTE.length;
-    lyricState.phraseColor = PHRASE_PALETTE[lyricState.colorIndex];
-    liquidPass.uniforms.uPhraseColor.value.setRGB(
-      lyricState.phraseColor[0],
-      lyricState.phraseColor[1],
-      lyricState.phraseColor[2]
-    );
+    // Gently shift orbital tilt & direction slightly on new phrases so lyrics revolve dynamically from fresh angles!
+    lyricState.orbitTilt = ((Math.abs(payload.phraseId || 0) % 5) - 2) * 0.045;
     layoutPhraseWords(lyricState.words);
     lyricState.fadeAlpha = 1.0;
   }
@@ -821,10 +887,20 @@ function renderFrame(now) {
   const fadeSpeed = targetFade > lyricState.fadeAlpha ? 9.0 : 5.5;
   lyricState.fadeAlpha += (targetFade - lyricState.fadeAlpha) * Math.min(1.0, dt * fadeSpeed);
 
-  // Update sliding water droplets & redraw word-by-word lyric canvases only when visible
+  // Update 3D revolving orbit, droplets, word canvases & project 3D curved lyric ribbon into lyricMaskRT
   if (lyricState.fadeAlpha > 0.004) {
+    updateLyricOrbit(now, dt);
     stepDrops(dt);
     renderLyricsCanvases(now);
+    const prevTarget = R.getRenderTarget();
+    const prevClear = R.getClearColor(new T.Color());
+    const prevClearAlpha = R.getClearAlpha();
+    R.setRenderTarget(lyricMaskRT);
+    R.setClearColor(0x000000, 0);
+    R.clear();
+    R.render(lyricScene, cam);
+    R.setRenderTarget(prevTarget);
+    R.setClearColor(prevClear, prevClearAlpha);
   }
 
   // Sync Liquid Glass shader uniforms
