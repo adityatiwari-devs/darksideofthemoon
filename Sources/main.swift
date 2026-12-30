@@ -1244,8 +1244,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Pauses WebGL/video rendering automatically when a normal app window covers the desktop!
+    /// Pauses WebGL/video rendering automatically when a normal app window fully covers the desktop!
+    private var launchDate = Date()
+
     private func startDesktopOcclusionMonitor() {
+        launchDate = Date()
         occlusionTimer?.invalidate()
         occlusionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.checkDesktopOcclusion()
@@ -1253,9 +1256,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func checkDesktopOcclusion() {
+        // Keep rendering live during the first 10 seconds so the intro glide always plays smoothly
+        if Date().timeIntervalSince(launchDate) < 10.0 {
+            if isDesktopCovered {
+                isDesktopCovered = false
+                applyEffectivePauseState()
+            }
+            return
+        }
+
         guard let mainScreen = NSScreen.main else { return }
-        let vis = mainScreen.visibleFrame
-        let screenArea = max(vis.width * vis.height, 1.0)
+        let fullArea = max(mainScreen.frame.width * mainScreen.frame.height, 1.0)
         var covered = false
 
         if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
@@ -1267,7 +1278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       let boundsDict = w[kCGWindowBounds as String] as? [String: Any],
                       let bw = boundsDict["Width"] as? CGFloat,
                       let bh = boundsDict["Height"] as? CGFloat else { continue }
-                if (bw * bh) / screenArea >= 0.92 {
+                if (bw * bh) / fullArea >= 0.94 {
                     covered = true
                     break
                 }
@@ -1399,7 +1410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 backing: .buffered,
                 defer: false
             )
-            window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
+            window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
             window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
             window.ignoresMouseEvents = true
             window.isOpaque = true
@@ -1493,9 +1504,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wsCenter.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.willSleepNotification, object: nil)
         wsCenter.addObserver(self, selector: #selector(handleWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
         wsCenter.addObserver(self, selector: #selector(handleWake), name: NSWorkspace.didWakeNotification, object: nil)
+        wsCenter.addObserver(self, selector: #selector(handleSpaceChange), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
     }
 
     @objc private func handleScreenChange() { rebuildWallpaperWindows() }
+
+    @objc private func handleSpaceChange() {
+        checkDesktopOcclusion()
+        for win in windows {
+            win.orderFrontRegardless()
+        }
+    }
 
     @objc private func handleSleep() {
         queuePlayer?.pause()

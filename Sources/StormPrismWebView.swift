@@ -8,8 +8,13 @@ final class StormPrismWebView: NSView, WKNavigationDelegate {
     private var isLoaded = false
     private var pendingScripts: [String] = []
     private var safeInsets = NSEdgeInsets(top: 44, left: 24, bottom: 112, right: 24)
+    private let webDirURL: URL
+    private let recordMode: Bool
 
     init(frame: NSRect, webDirURL: URL, recordMode: Bool = false) {
+        self.webDirURL = webDirURL
+        self.recordMode = recordMode
+
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
         config.suppressesIncrementalRendering = false
@@ -25,6 +30,11 @@ final class StormPrismWebView: NSView, WKNavigationDelegate {
         webView.setValue(false, forKey: "drawsBackground")
         addSubview(webView)
 
+        loadScene()
+    }
+
+    private func loadScene() {
+        isLoaded = false
         let htmlURL = webDirURL.appendingPathComponent("prism_storm.html")
         var comps = URLComponents(url: htmlURL, resolvingAgainstBaseURL: false)!
         comps.query = recordMode ? "wallpaper=1&record=1" : "wallpaper=1"
@@ -42,6 +52,12 @@ final class StormPrismWebView: NSView, WKNavigationDelegate {
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
         pendingScripts.removeAll()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.loadScene()
+        }
     }
 
     private func runJS(_ js: String) {

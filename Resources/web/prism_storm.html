@@ -751,11 +751,13 @@ window.updateLyricState = function(payload) {
   }
 };
 
-// Main render loop (automatically idles at 0% GPU when paused / desktop covered!)
+// Main render loop (always paints first frame so canvas is never black, then idles at 0% GPU when paused!)
 let prevFrameMs = performance.now();
+let hasRenderedFirstFrame = false;
 function renderFrame(now) {
   animHandle = requestAnimationFrame(renderFrame);
-  if (isPaused) return;
+  if (isPaused && hasRenderedFirstFrame) return;
+  hasRenderedFirstFrame = true;
 
   const dt = Math.min(0.05, Math.max(0.001, (now - prevFrameMs) / 1000));
   prevFrameMs = now;
