@@ -1044,12 +1044,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 for view in self.lyricsViews {
                     view.update(current: "", trackInfo: "", visible: false, isFast: false)
                 }
-                for p in self.prismViews {
-                    p.update3DLyrics(current: curr, visible: visible && self.lyricsEnabled, isFast: isFast)
-                }
-                // Draw song text in separate unbloomed 2D overlay strictly inside screen.visibleFrame!
+                // Draw both song title/lyric and Spotify pill in the clean unbloomed 2D overlay (clear of prism & Dock!)
                 for info in self.songInfoViews {
                     info.update(text: trackInfo, visible: visible && self.lyricsEnabled)
+                    info.updateLyric(curr, visible: visible && self.lyricsEnabled)
                 }
             } else {
                 for info in self.songInfoViews {
@@ -1522,12 +1520,12 @@ if let idx = args.firstIndex(of: "--render-prism-preview"), idx + 2 < args.count
     let ph = Int(h * 2)
 
     let prism = PrismSceneView(frame: NSRect(x: 0, y: 0, width: w, height: h), glbURL: URL(fileURLWithPath: glbPath))
-    prism.update3DLyrics(current: "Tum Se Hi Din Hota Hai", visible: true, isFast: false)
-    prism.forceShowPreviewLyric()
+    prism.setToFinalCameraFrame()
 
     let songInfo = SongInfoOverlayView(frame: NSRect(x: 0, y: 0, width: w, height: h))
     songInfo.setVisibleFrameInsets(NSEdgeInsets(top: 38, left: 20, bottom: 86, right: 20))
-    songInfo.update(text: "♪  Tum Se Hi — Pritam, Mohit Chauhan  (Spotify)", visible: true)
+    songInfo.update(text: "♪  Speak To Me — Pink Floyd  (Spotify)", visible: true)
+    songInfo.updateLyric("I've been mad for fucking years", visible: true)
     songInfo.alphaValue = 1.0
     songInfo.layoutSubtreeIfNeeded()
 

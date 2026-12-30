@@ -1,12 +1,13 @@
 import Cocoa
 import SceneKit
 
-// MARK: - Native GLB Loader for pyramid_clean.glb (Preserves Exact Snell's Law Refraction Geometry)
+// MARK: - Native GLB Loader for pyramid_clean.glb (Dark Side of the Moon Restyle)
 
 enum PyramidGLBLoader {
     struct LoadedScene {
         let rootNode: SCNNode
-        let strandGroups: [[SCNMaterial]]  // [White, Red, Orange, Yellow, Green, Blue, Indigo, Violet]
+        let spectrumMaterials: [SCNMaterial] // 7 flat saturated bands (Red -> Violet)
+        let whiteBeamMaterial: SCNMaterial?
         let glassNode: SCNNode?
     }
 
@@ -34,35 +35,17 @@ enum PyramidGLBLoader {
         let binData = data.subdata(in: binStart..<(binStart + binLen))
 
         let root = SCNNode()
-        var namedStrands: [String: [SCNMaterial]] = [:]
         var glassNode: SCNNode?
-
-        func beamColor(for name: String) -> NSColor {
-            let n = name.lowercased()
-            if n.contains("red")     { return NSColor(calibratedRed: 1.00, green: 0.05, blue: 0.05, alpha: 1.0) }
-            if n.contains("orange")  { return NSColor(calibratedRed: 1.00, green: 0.30, blue: 0.02, alpha: 1.0) }
-            if n.contains("yellow")  { return NSColor(calibratedRed: 1.00, green: 0.80, blue: 0.02, alpha: 1.0) }
-            if n.contains("green")   { return NSColor(calibratedRed: 0.04, green: 0.96, blue: 0.14, alpha: 1.0) }
-            if n.contains("blue")    { return NSColor(calibratedRed: 0.04, green: 0.36, blue: 1.00, alpha: 1.0) }
-            if n.contains("indigo")  { return NSColor(calibratedRed: 0.14, green: 0.10, blue: 1.00, alpha: 1.0) }
-            if n.contains("violet")  { return NSColor(calibratedRed: 0.48, green: 0.06, blue: 1.00, alpha: 1.0) }
-            return NSColor(calibratedRed: 1.00, green: 0.97, blue: 0.92, alpha: 1.0)
-        }
-
-        func strandKey(for name: String) -> String {
-            let n = name.lowercased()
-            for k in ["red", "orange", "yellow", "green", "blue", "indigo", "violet"] {
-                if n.contains(k) { return k }
-            }
-            return "white"
-        }
 
         for (meshIdx, mesh) in meshes.enumerated() {
             let meshName = (mesh["name"] as? String) ?? "mesh_\(meshIdx)"
             let lower = meshName.lowercased()
 
-            // Remove stray vertical line above the prism (Mesh 3: Fresnel_Reflection at x ≈ -0.90, y: 1.90..3.90)
-            if lower.contains("fresnel") {
+            // Keep ONLY Glass_Pyramid and Pyramid_Edges from the GLB;
+            // skip Floor (replaced by curved cratered moon), Fresnel (stray vertical line),
+            // and the thick/additive GLB beam ribbons (replaced below using the exact same Snell's law ray paths
+            // with crisp thin white line & flat non-additive widening spectrum bands reaching the screen edge).
+            guard lower.contains("glass_pyramid") || lower.contains("edges") else {
                 continue
             }
 
@@ -80,10 +63,6 @@ enum PyramidGLBLoader {
                    let (normSource, _) = makeGeometrySource(semantic: .normal, accIdx: normAccIdx, accessors: accessors, bufferViews: bufferViews, binData: binData, components: 3) {
                     sources.append(normSource)
                 }
-                if let uvAccIdx = attrs["TEXCOORD_0"],
-                   let (uvSource, _) = makeGeometrySource(semantic: .texcoord, accIdx: uvAccIdx, accessors: accessors, bufferViews: bufferViews, binData: binData, components: 2) {
-                    sources.append(uvSource)
-                }
 
                 let element: SCNGeometryElement
                 if let idxAccIdx = prim["indices"] as? Int,
@@ -99,97 +78,215 @@ enum PyramidGLBLoader {
                 let mat = SCNMaterial()
                 mat.isDoubleSided = true
 
-                if lower.contains("floor") {
-                    // Dark studio floor that fades smoothly into the black background (no hard edges or round light hotspots!)
+                if lower.contains("glass_pyramid") {
+                    // Nearly invisible dark smoked glass: sharp faint neutral reflections, visible inner faces, NO blue fill!
                     mat.lightingModel = .physicallyBased
-                    mat.diffuse.contents = NSColor(calibratedRed: 0.032, green: 0.038, blue: 0.052, alpha: 1.0)
-                    mat.metalness.contents = 0.15
-                    mat.roughness.contents = 0.72
+                    mat.diffuse.contents = NSColor(calibratedRed: 0.14, green: 0.15, blue: 0.16, alpha: 0.10)
+                    mat.metalness.contents = 0.06
+                    mat.roughness.contents = 0.14
+                    mat.clearCoat.contents = 0.42
+                    mat.clearCoatRoughness.contents = 0.12
+                    mat.fresnelExponent = 3.6
                     mat.transparencyMode = .aOne
-                    mat.writesToDepthBuffer = true
-
-                    // Radial fade using floor UVs (0..1 across the 18x12 plane -> smooth fade to 0 before edges)
-                    let floorFadeShader = """
-                    float2 centered = (_surface.diffuseTexcoord - float2(0.5, 0.5)) * 2.0;
-                    float dist = length(centered);
-                    float fade = 1.0 - smoothstep(0.32, 0.92, dist);
-                    _output.color.rgb *= fade;
-                    _output.color.a = fade;
-                    """
-                    mat.shaderModifiers = [.fragment: floorFadeShader]
-                    geom.materials = [mat]
-
-                    let node = SCNNode(geometry: geom)
-                    node.name = meshName
-                    root.addChildNode(node)
-                } else if lower.contains("glass_pyramid") {
-                    // Crystal-clear transparent flint glass — zero emission so it NEVER blows out!
-                    mat.lightingModel = .physicallyBased
-                    mat.diffuse.contents = NSColor(calibratedRed: 0.55, green: 0.72, blue: 1.0, alpha: 0.14)
-                    mat.metalness.contents = 0.0
-                    mat.roughness.contents = 0.04
-                    mat.clearCoat.contents = 0.85
-                    mat.clearCoatRoughness.contents = 0.03
-                    mat.fresnelExponent = 3.2
-                    mat.transparencyMode = .aOne
-                    mat.transparency = 0.16
+                    mat.transparency = 0.11
                     mat.writesToDepthBuffer = false
                     geom.materials = [mat]
 
                     let node = SCNNode(geometry: geom)
                     node.name = meshName
-                    node.renderingOrder = 1
+                    node.renderingOrder = 4
                     root.addChildNode(node)
                     glassNode = node
                 } else if lower.contains("edges") {
-                    // Delicate crisp crystal pyramid edges
+                    // Thin grey-white edges — NO glow, NO additive bloom!
                     mat.lightingModel = .constant
-                    mat.diffuse.contents = NSColor(calibratedRed: 0.52, green: 0.70, blue: 0.96, alpha: 0.60)
-                    mat.emission.contents = NSColor(calibratedRed: 0.42, green: 0.62, blue: 0.94, alpha: 1.0)
-                    mat.emission.intensity = 0.42
-                    mat.transparency = 0.62
-                    mat.blendMode = .add
+                    mat.diffuse.contents = NSColor(calibratedRed: 0.56, green: 0.57, blue: 0.59, alpha: 0.72)
+                    mat.emission.contents = NSColor.black
+                    mat.transparency = 0.72
+                    mat.blendMode = .alpha
                     mat.writesToDepthBuffer = false
                     geom.materials = [mat]
 
                     let node = SCNNode(geometry: geom)
                     node.name = meshName
-                    node.renderingOrder = 2
+                    node.renderingOrder = 5
                     root.addChildNode(node)
-                } else {
-                    // Distinct, well-separated spectrum strands (balanced additive values prevent white clipping!)
-                    let isGlow = lower.contains("_glow")
-                    let isWhite = lower.contains("white")
-                    let col = beamColor(for: meshName)
-
-                    mat.lightingModel = .constant
-                    mat.diffuse.contents = col
-                    mat.emission.contents = col
-                    if isWhite {
-                        mat.emission.intensity = isGlow ? 0.35 : 1.15
-                        mat.transparency = isGlow ? 0.24 : 0.88
-                    } else {
-                        mat.emission.intensity = isGlow ? 0.32 : 1.25
-                        mat.transparency = isGlow ? 0.22 : 0.88
-                    }
-                    mat.blendMode = .add
-                    mat.writesToDepthBuffer = false
-                    geom.materials = [mat]
-
-                    let node = SCNNode(geometry: geom)
-                    node.name = meshName
-                    node.renderingOrder = 3
-                    root.addChildNode(node)
-
-                    let key = strandKey(for: meshName)
-                    namedStrands[key, default: []].append(mat)
                 }
             }
         }
 
-        let orderedKeys = ["white", "red", "orange", "yellow", "green", "blue", "indigo", "violet"]
-        let strandGroups = orderedKeys.compactMap { namedStrands[$0] }
-        return LoadedScene(rootNode: root, strandGroups: strandGroups, glassNode: glassNode)
+        // Exact Snell's law refraction & dispersion paths from prism-light.html / pyramid_clean.glb:
+        // S = 4, H = 4*sqrt(3)/2 = 3.4641, NL = (-sqrt(3)/2, 0.5), NR = (sqrt(3)/2, 0.5)
+        // Entry point P = (-S/2*(1 - 1.9/H), 1.9) = (-0.90305, 1.90)
+        // Dense flint glass Sellmeier formula n(lambda)
+        let (whiteMat, spectrumMats) = buildExactSnellPrismBeams(in: root)
+
+        return LoadedScene(rootNode: root, spectrumMaterials: spectrumMats, whiteBeamMaterial: whiteMat, glassNode: glassNode)
+    }
+
+    // Exact Sellmeier refractive index + Snell's law ray tracer (unchanged physics from prism-light.html)
+    private static func flintIndex(_ nm: Double) -> Double {
+        let l = pow(nm / 1000.0, 2.0)
+        let terms: [(Double, Double)] = [
+            (1.62153902, 0.0122241457),
+            (0.256287842, 0.0595736775),
+            (1.64447552, 147.468793)
+        ]
+        var sum = 1.0
+        for (b, c) in terms { sum += b * l / (l - c) }
+        return sqrt(sum)
+    }
+
+    private static func refract2D(d: (Double, Double), n: (Double, Double), n1: Double, n2: Double) -> (Double, Double) {
+        let r = n1 / n2
+        let c = -(d.0 * n.0 + d.1 * n.1)
+        let k = max(1.0 - r * r * (1.0 - c * c), 0.0)
+        let f = r * c - sqrt(k)
+        return (r * d.0 + f * n.0, r * d.1 + f * n.1)
+    }
+
+    private static func buildExactSnellPrismBeams(in root: SCNNode) -> (SCNMaterial, [SCNMaterial]) {
+        let S = 4.0
+        let H = S * sqrt(3.0) / 2.0
+        let NL = (-sqrt(3.0) / 2.0, 0.5)
+        let NR = (sqrt(3.0) / 2.0, 0.5)
+
+        let P = (-S / 2.0 * (1.0 - 1.9 / H), 1.9)
+        let incAngle = asin(flintIndex(550.0) * 0.5)
+        let a = incAngle - Double.pi / 6.0
+        let din = (cos(a), sin(a))
+
+        // 1. Incoming White Beam: ONE very thin, razor-sharp crisp line extending to the far-left edge, zero bloom!
+        let leftStart = (P.0 - din.0 * 14.0, P.1 - din.1 * 14.0)
+        let whiteMat = SCNMaterial()
+        whiteMat.lightingModel = .constant
+        whiteMat.isDoubleSided = true
+        whiteMat.diffuse.contents = NSColor(calibratedRed: 0.88, green: 0.89, blue: 0.91, alpha: 0.96)
+        whiteMat.emission.contents = NSColor.black
+        whiteMat.blendMode = .alpha
+        whiteMat.writesToDepthBuffer = false
+
+        let whiteQuad = makeQuadNode(
+            p0: leftStart, p1: P,
+            halfWidthStart: 0.011, halfWidthEnd: 0.011,
+            z: 0.0, material: whiteMat
+        )
+        whiteQuad.renderingOrder = 3
+        root.addChildNode(whiteQuad)
+
+        // 2. Exact Snell's law 7 touching saturated bands (Red, Orange, Yellow, Green, Cyan, Blue, Violet)
+        // Compute boundary rays for 8 wavelengths spanning 700nm (Red top) -> 390nm (Violet bottom)
+        // using the exact flint-glass Sellmeier refraction + prism-light.html's dispersion offset
+        // so the internal wedge and external widening fan match the iconic Dark Side proportion.
+        let boundaryWavelengths: [Double] = [700, 635, 592, 550, 502, 458, 422, 390]
+        let bandColors: [NSColor] = [
+            NSColor(calibratedRed: 0.95, green: 0.14, blue: 0.14, alpha: 0.96), // Red
+            NSColor(calibratedRed: 0.98, green: 0.48, blue: 0.08, alpha: 0.96), // Orange
+            NSColor(calibratedRed: 0.98, green: 0.86, blue: 0.10, alpha: 0.96), // Yellow
+            NSColor(calibratedRed: 0.14, green: 0.86, blue: 0.28, alpha: 0.96), // Green
+            NSColor(calibratedRed: 0.08, green: 0.78, blue: 0.94, alpha: 0.96), // Cyan
+            NSColor(calibratedRed: 0.14, green: 0.34, blue: 0.96, alpha: 0.96), // Blue
+            NSColor(calibratedRed: 0.50, green: 0.14, blue: 0.92, alpha: 0.96)  // Violet
+        ]
+
+        var exitPoints: [(Double, Double)] = []
+        var farPoints: [(Double, Double)] = []
+        let rayLen = 16.0
+
+        for w in boundaryWavelengths {
+            let nw = flintIndex(w)
+            let dIn = refract2D(d: din, n: NL, n1: 1.0, n2: nw)
+            let num = (0.0 - P.0) * NR.0 + (H - P.1) * NR.1
+            let den = dIn.0 * NR.0 + dIn.1 * NR.1
+            let t = num / den
+            let yOff = ((w - 390.0) / 310.0 - 0.5) * 0.22
+            let Q = (P.0 + dIn.0 * t, P.1 + dIn.1 * t + yOff)
+            let dOut = refract2D(d: dIn, n: (-NR.0, -NR.1), n1: nw, n2: 1.0)
+            // Keep exact Snell's law central direction while letting the fan widen cleanly across the right edge
+            let fanAngleBoost = ((w - 545.0) / 155.0) * 0.065
+            let baseAngle = atan2(dOut.1, dOut.0) + fanAngleBoost
+            let endPt = (Q.0 + cos(baseAngle) * rayLen, Q.1 + sin(baseAngle) * rayLen)
+            exitPoints.append(Q)
+            farPoints.append(endPt)
+        }
+
+        // Internal dispersion fan inside the prism (P -> exitPoints) + external widening bands (exitPoints -> farPoints)
+        var spectrumMats: [SCNMaterial] = []
+        for i in 0..<7 {
+            let mat = SCNMaterial()
+            mat.lightingModel = .constant
+            mat.isDoubleSided = true
+            mat.diffuse.contents = bandColors[i]
+            // Subtle emission just above 0.85 bloom threshold on beats so ONLY the spectrum gets a slight soft edge
+            mat.emission.contents = bandColors[i]
+            mat.emission.intensity = 0.25
+            mat.blendMode = .alpha
+            mat.writesToDepthBuffer = false
+            spectrumMats.append(mat)
+
+            let qTop = exitPoints[i]
+            let qBot = exitPoints[i + 1]
+            let fTop = farPoints[i]
+            let fBot = farPoints[i + 1]
+
+            // Internal triangle from entry point P fanning to [qTop, qBot] on right face
+            let innerNode = makeTriangleNode(a: P, b: qTop, c: qBot, z: 0.0, material: mat)
+            innerNode.renderingOrder = 2
+            root.addChildNode(innerNode)
+
+            // External widening band quad [qTop, qBot] -> [fTop, fBot] reaching the far-right screen edge!
+            let outerNode = makeFreeQuadNode(a: qTop, b: qBot, c: fBot, d: fTop, z: 0.0, material: mat)
+            outerNode.renderingOrder = 3
+            root.addChildNode(outerNode)
+        }
+
+        return (whiteMat, spectrumMats)
+    }
+
+    private static func makeQuadNode(
+        p0: (Double, Double), p1: (Double, Double),
+        halfWidthStart: Double, halfWidthEnd: Double,
+        z: Float, material: SCNMaterial
+    ) -> SCNNode {
+        let dx = p1.0 - p0.0
+        let dy = p1.1 - p0.1
+        let len = max(sqrt(dx * dx + dy * dy), 1e-6)
+        let nx = -dy / len
+        let ny = dx / len
+        let a = (p0.0 + nx * halfWidthStart, p0.1 + ny * halfWidthStart)
+        let b = (p0.0 - nx * halfWidthStart, p0.1 - ny * halfWidthStart)
+        let c = (p1.0 - nx * halfWidthEnd,   p1.1 - ny * halfWidthEnd)
+        let d = (p1.0 + nx * halfWidthEnd,   p1.1 + ny * halfWidthEnd)
+        return makeFreeQuadNode(a: a, b: b, c: c, d: d, z: z, material: material)
+    }
+
+    private static func makeTriangleNode(a: (Double, Double), b: (Double, Double), c: (Double, Double), z: Float, material: SCNMaterial) -> SCNNode {
+        let verts: [SCNVector3] = [
+            SCNVector3(a.0, a.1, Double(z)),
+            SCNVector3(b.0, b.1, Double(z)),
+            SCNVector3(c.0, c.1, Double(z))
+        ]
+        let src = SCNGeometrySource(vertices: verts)
+        let idx: [UInt32] = [0, 1, 2]
+        let elem = SCNGeometryElement(indices: idx, primitiveType: .triangles)
+        let geom = SCNGeometry(sources: [src], elements: [elem])
+        geom.materials = [material]
+        return SCNNode(geometry: geom)
+    }
+
+    private static func makeFreeQuadNode(a: (Double, Double), b: (Double, Double), c: (Double, Double), d: (Double, Double), z: Float, material: SCNMaterial) -> SCNNode {
+        let verts: [SCNVector3] = [
+            SCNVector3(a.0, a.1, Double(z)),
+            SCNVector3(b.0, b.1, Double(z)),
+            SCNVector3(c.0, c.1, Double(z)),
+            SCNVector3(d.0, d.1, Double(z))
+        ]
+        let src = SCNGeometrySource(vertices: verts)
+        let idx: [UInt32] = [0, 1, 2, 0, 2, 3]
+        let elem = SCNGeometryElement(indices: idx, primitiveType: .triangles)
+        let geom = SCNGeometry(sources: [src], elements: [elem])
+        geom.materials = [material]
+        return SCNNode(geometry: geom)
     }
 
     private static func readUInt32(_ data: Data, offset: Int) -> UInt32 {
@@ -251,31 +348,43 @@ enum PyramidGLBLoader {
     }
 }
 
-// MARK: - Separate Unbloomed 2D Song Info Overlay (Always Inside screen.visibleFrame!)
+// MARK: - Separate Unbloomed 2D Song Info & Lyric Overlay (Zero Glow, Strictly Inside visibleFrame!)
 
 final class SongInfoOverlayView: NSView {
     private let pillView = NSView()
-    private let label = NSTextField(labelWithString: "")
+    private let pillLabel = NSTextField(labelWithString: "")
+    private let lyricLabel = NSTextField(wrappingLabelWithString: "")
     private var visibleInsets: NSEdgeInsets = NSEdgeInsets(top: 32, left: 20, bottom: 84, right: 20)
+    private var lastLyric: String = ""
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
 
+        // Clean, crisp, unbloomed Spotify/Apple Music pill at bottom (above Dock)
         pillView.wantsLayer = true
-        pillView.layer?.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.05, blue: 0.08, alpha: 0.58).cgColor
-        pillView.layer?.cornerRadius = 14
+        pillView.layer?.backgroundColor = NSColor(calibratedRed: 0.06, green: 0.06, blue: 0.07, alpha: 0.72).cgColor
+        pillView.layer?.cornerRadius = 15
         pillView.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
         pillView.layer?.borderWidth = 1.0
         addSubview(pillView)
 
-        label.alignment = .center
-        label.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
-        label.textColor = NSColor.white.withAlphaComponent(0.92)
-        label.lineBreakMode = .byTruncatingTail
-        label.maximumNumberOfLines = 1
-        pillView.addSubview(label)
+        pillLabel.alignment = .center
+        pillLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        pillLabel.textColor = NSColor.white.withAlphaComponent(0.92)
+        pillLabel.lineBreakMode = .byTruncatingTail
+        pillLabel.maximumNumberOfLines = 1
+        pillView.addSubview(pillLabel)
+
+        // Clean, crisp, unbloomed lyric line positioned clearly above the prism apex (no glow!)
+        lyricLabel.alignment = .center
+        lyricLabel.font = NSFont.systemFont(ofSize: 28, weight: .semibold)
+        lyricLabel.textColor = NSColor.white.withAlphaComponent(0.92)
+        lyricLabel.maximumNumberOfLines = 2
+        lyricLabel.lineBreakMode = .byWordWrapping
+        lyricLabel.wantsLayer = true
+        addSubview(lyricLabel)
 
         alphaValue = 0.0
     }
@@ -289,16 +398,22 @@ final class SongInfoOverlayView: NSView {
 
     override func layout() {
         super.layout()
-        let safeWidth = max(bounds.width - visibleInsets.left - visibleInsets.right - 32, 200)
-        label.sizeToFit()
-        let pillW = min(max(label.frame.width + 40, 180), safeWidth)
-        let pillH: CGFloat = 32
-        let x = visibleInsets.left + (bounds.width - visibleInsets.left - visibleInsets.right - pillW) * 0.5
-        // Strictly above the Dock (visibleInsets.bottom) + 18pt breathing room!
-        let y = min(visibleInsets.bottom + 18, bounds.height - visibleInsets.top - pillH - 12)
+        let safeW = max(bounds.width - visibleInsets.left - visibleInsets.right - 32, 200)
 
-        pillView.frame = NSRect(x: floor(x), y: floor(y), width: floor(pillW), height: pillH)
-        label.frame = NSRect(x: 18, y: 6, width: pillView.bounds.width - 36, height: 20)
+        // Bottom pill strictly above Dock
+        pillLabel.sizeToFit()
+        let pillW = min(max(pillLabel.frame.width + 40, 180), safeW)
+        let pillH: CGFloat = 30
+        let px = visibleInsets.left + (bounds.width - visibleInsets.left - visibleInsets.right - pillW) * 0.5
+        let py = min(visibleInsets.bottom + 18, bounds.height - visibleInsets.top - pillH - 12)
+        pillView.frame = NSRect(x: floor(px), y: floor(py), width: floor(pillW), height: pillH)
+        pillLabel.frame = NSRect(x: 18, y: 5, width: pillView.bounds.width - 36, height: 20)
+
+        // Top lyric line strictly below Menu Bar and well clear of the prism apex
+        let lyricW = min(safeW, 920)
+        let lx = visibleInsets.left + (bounds.width - visibleInsets.left - visibleInsets.right - lyricW) * 0.5
+        let ly = bounds.height - visibleInsets.top - 96
+        lyricLabel.frame = NSRect(x: floor(lx), y: floor(ly), width: floor(lyricW), height: 76)
     }
 
     func update(text: String, visible: Bool) {
@@ -312,8 +427,8 @@ final class SongInfoOverlayView: NSView {
             return
         }
 
-        if label.stringValue != text {
-            label.stringValue = text
+        if pillLabel.stringValue != text {
+            pillLabel.stringValue = text
             needsLayout = true
         }
         if alphaValue < 0.99 {
@@ -323,38 +438,40 @@ final class SongInfoOverlayView: NSView {
             }
         }
     }
+
+    func updateLyric(_ line: String, visible: Bool) {
+        if !visible || line.isEmpty {
+            lyricLabel.stringValue = ""
+            lastLyric = ""
+            return
+        }
+        if line != lastLyric {
+            lastLyric = line
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.35
+            lyricLabel.layer?.add(fade, forKey: "lyricCrossfade")
+            lyricLabel.stringValue = line
+        }
+    }
 }
 
-// MARK: - 4K HDR 3D Pyramid Prism + Bloomy Rainbow Beams + Apple Liquid Glass 3D Lyrics
+// MARK: - Dark Side of the Moon 3D Glass Pyramid Scene (Curved Cratered Moon + 9s Horizon-to-Front Camera)
 
 final class PrismSceneView: SCNView {
     var onFastLyricStrike: ((CGPoint) -> Void)?
 
     private var loadedScene: PyramidGLBLoader.LoadedScene?
     let cameraNode = SCNNode()
-    private var cameraOrbitNode = SCNNode()
-    private var spectrumLights: [SCNLight] = []
-    private var incomingLight = SCNLight()
-
-    private var lyricsAnchorNode = SCNNode()
-    private var activeLyricNode: SCNNode?
-    private var lastLyricText: String = ""
-    private var lyricSlotIndex: Int = 0
-    private var activeLiquidMaterial: SCNMaterial?
+    private var lookTargetNode = SCNNode()
 
     private var beatEnergy: CGFloat = 0.0
     private var wavePhase: CGFloat = 0.0
     private var animTimer: Timer?
 
-    // 3D floating zones positioned cleanly in upper/side visible space (never behind Dock or Menu Bar!)
-    private let lyricSlots3D: [(pos: SCNVector3, rotY: CGFloat, rotZ: CGFloat)] = [
-        (SCNVector3( 0.25, 4.05, 0.85),  0.00,  0.00),
-        (SCNVector3( 2.85, 2.75, 1.25), -0.15,  0.02),
-        (SCNVector3(-2.55, 3.15, 1.15),  0.15, -0.02),
-        (SCNVector3( 2.35, 3.70, 1.00), -0.11,  0.01),
-        (SCNVector3(-1.95, 3.85, 1.05),  0.11, -0.01),
-        (SCNVector3( 0.35, 2.35, 2.10), -0.03,  0.00)
-    ]
+    // Camera start (prism partly behind moon horizon) -> end (front-on view matching video's last frame)
+    private let camStartPos = SCNVector3(-0.35, 1.35, 11.4)
+    private let camEndPos   = SCNVector3( 0.00, 1.95,  9.6)
 
     init(frame: NSRect, glbURL: URL) {
         super.init(frame: frame, options: [SCNView.Option.preferredRenderingAPI.rawValue: SCNRenderingAPI.metal.rawValue])
@@ -363,7 +480,7 @@ final class PrismSceneView: SCNView {
         preferredFramesPerSecond = 60
         rendersContinuously = true
         allowsCameraControl = false
-        backgroundColor = NSColor(calibratedRed: 0.012, green: 0.016, blue: 0.024, alpha: 1.0)
+        backgroundColor = .black
 
         setupScene(glbURL: glbURL)
         startAnimationLoop()
@@ -373,325 +490,156 @@ final class PrismSceneView: SCNView {
 
     private func setupScene(glbURL: URL) {
         let scene = SCNScene()
-        scene.background.contents = NSColor(calibratedRed: 0.012, green: 0.016, blue: 0.024, alpha: 1.0)
-        scene.lightingEnvironment.contents = makeStudioEnvImage()
-        scene.lightingEnvironment.intensity = 0.65
+        // Pure black space background — zero haze, zero colored blobs
+        scene.background.contents = NSColor.black
+        // Faint neutral studio softbox environment so the dark glass catches sharp, subtle reflections
+        scene.lightingEnvironment.contents = makeNeutralGlassEnvImage()
+        scene.lightingEnvironment.intensity = 0.55
         self.scene = scene
 
-        // Calibrated HDR + ACES-style filmic tone mapping & tight bloom (strength 0.6, threshold 0.8, tight radius!)
+        // Very low bloom (strength ~0.2, threshold ~0.85) so ONLY the spectrum gets a slight soft edge
         let cam = SCNCamera()
-        cam.fieldOfView = 38
+        cam.fieldOfView = 35
         cam.zNear = 0.1
-        cam.zFar = 120
+        cam.zFar = 150
         cam.wantsHDR = true
         cam.wantsExposureAdaptation = false
-        cam.exposureOffset = -0.30
-        cam.whitePoint = 1.25
-        cam.contrast = 0.08
-        cam.saturation = 1.12
-        cam.bloomIntensity = 0.62
-        cam.bloomThreshold = 0.82
-        cam.bloomBlurRadius = 7.5
-        cam.vignettingIntensity = 0.38
-        cam.vignettingPower = 1.25
+        cam.exposureOffset = 0.0
+        cam.bloomIntensity = 0.20
+        cam.bloomThreshold = 0.85
+        cam.bloomBlurRadius = 5.0
+
+        lookTargetNode.position = SCNVector3(0.0, 1.50, 0.0)
+        scene.rootNode.addChildNode(lookTargetNode)
 
         cameraNode.camera = cam
-        cameraNode.position = SCNVector3(1.2, 2.75, 11.4)
-        cameraNode.look(at: SCNVector3(0.30, 1.75, 0.0))
+        cameraNode.position = camStartPos
+        let lookConstraint = SCNLookAtConstraint(target: lookTargetNode)
+        lookConstraint.isGimbalLockEnabled = true
+        cameraNode.constraints = [lookConstraint]
+        scene.rootNode.addChildNode(cameraNode)
 
-        cameraOrbitNode.addChildNode(cameraNode)
-        scene.rootNode.addChildNode(cameraOrbitNode)
-
-        let swayL = SCNAction.rotateBy(x: 0, y: 0.16, z: 0, duration: 11.0)
-        swayL.timingMode = .easeInEaseOut
-        let swayR = SCNAction.rotateBy(x: 0, y: -0.32, z: 0, duration: 22.0)
-        swayR.timingMode = .easeInEaseOut
-        let swayB = SCNAction.rotateBy(x: 0, y: 0.16, z: 0, duration: 11.0)
-        swayB.timingMode = .easeInEaseOut
-        cameraOrbitNode.runAction(.repeatForever(.sequence([swayL, swayR, swayB])))
+        // Smooth 9-second ease-in-out move from partly behind the moon horizon to front-on, then HOLD final frame!
+        let moveAction = SCNAction.move(to: camEndPos, duration: 9.0)
+        moveAction.timingMode = .easeInEaseOut
+        cameraNode.runAction(moveAction, forKey: "horizonReveal")
 
         if let loaded = PyramidGLBLoader.load(from: glbURL) {
             self.loadedScene = loaded
             scene.rootNode.addChildNode(loaded.rootNode)
         }
 
-        setupSubtleStudioLights(in: scene.rootNode)
-        scene.rootNode.addChildNode(lyricsAnchorNode)
-        addSubtleStars(to: scene.rootNode)
+        // Curved, cratered dark-grey moon horizon filling the lower third & slightly hiding the prism base
+        addCurvedMoonSurface(to: scene.rootNode)
+
+        // Subtle neutral monochrome studio lighting (no colored blobs!)
+        setupMonochromeLighting(in: scene.rootNode)
     }
 
-    private func makeStudioEnvImage() -> NSImage {
+    /// Jumps camera directly to the held final frame (used for side-by-side comparison with video's last frame)
+    func setToFinalCameraFrame() {
+        cameraNode.removeAction(forKey: "horizonReveal")
+        cameraNode.position = camEndPos
+        cameraNode.look(at: lookTargetNode.position)
+    }
+
+    private func makeNeutralGlassEnvImage() -> NSImage {
         let size = NSSize(width: 512, height: 256)
         let img = NSImage(size: size)
         img.lockFocus()
-        NSColor(calibratedRed: 0.012, green: 0.016, blue: 0.024, alpha: 1.0).setFill()
+        NSColor.black.setFill()
         NSRect(origin: .zero, size: size).fill()
 
-        let panels: [(NSRect, NSColor)] = [
-            (NSRect(x: 50,  y: 175, width: 90,  height: 36), NSColor(calibratedRed: 0.62, green: 0.76, blue: 1.0, alpha: 0.70)),
-            (NSRect(x: 215, y: 205, width: 130, height: 28), NSColor(calibratedRed: 0.75, green: 0.86, blue: 1.0, alpha: 0.76)),
-            (NSRect(x: 270, y: 95,  width: 190, height: 11), NSColor(calibratedRed: 1.00, green: 0.10, blue: 0.10, alpha: 0.62)),
-            (NSRect(x: 270, y: 84,  width: 190, height: 11), NSColor(calibratedRed: 1.00, green: 0.44, blue: 0.05, alpha: 0.62)),
-            (NSRect(x: 270, y: 73,  width: 190, height: 11), NSColor(calibratedRed: 1.00, green: 0.85, blue: 0.06, alpha: 0.62)),
-            (NSRect(x: 270, y: 62,  width: 190, height: 11), NSColor(calibratedRed: 0.08, green: 1.00, blue: 0.28, alpha: 0.62)),
-            (NSRect(x: 270, y: 51,  width: 190, height: 11), NSColor(calibratedRed: 0.06, green: 0.44, blue: 1.00, alpha: 0.62)),
-            (NSRect(x: 270, y: 40,  width: 190, height: 11), NSColor(calibratedRed: 0.56, green: 0.10, blue: 1.00, alpha: 0.62))
+        // Neutral grey-white studio reflection strips (gives sharp faint reflections on dark glass, zero blue!)
+        let strips: [(NSRect, CGFloat)] = [
+            (NSRect(x: 70,  y: 170, width: 85,  height: 28), 0.55),
+            (NSRect(x: 210, y: 208, width: 120, height: 18), 0.72),
+            (NSRect(x: 380, y: 155, width: 65,  height: 36), 0.45),
+            (NSRect(x: 190, y: 25,  width: 140, height: 24), 0.35)
         ]
-        for (rect, col) in panels {
-            col.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+        for (r, lum) in strips {
+            NSColor(calibratedWhite: lum, alpha: 1.0).setFill()
+            NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()
         }
         img.unlockFocus()
         return img
     }
 
-    private func setupSubtleStudioLights(in root: SCNNode) {
+    private func addCurvedMoonSurface(to root: SCNNode) {
+        // Large curved moon sphere rotated 90° on X so UV poles are hidden away from the visible dome!
+        let radius: CGFloat = 24.0
+        let sphere = SCNSphere(radius: radius)
+        sphere.segmentCount = 96
+
+        let mat = SCNMaterial()
+        mat.lightingModel = .physicallyBased
+        mat.diffuse.contents = NSColor(calibratedWhite: 0.08, alpha: 1.0)
+        mat.roughness.contents = 0.96
+        mat.metalness.contents = 0.0
+
+        // Seamless tri-planar-free rotated-sphere lunar crater & ridge shader fading darkly into pure black
+        let moonShader = """
+        #pragma body
+        // Use world/view-independent rotated sphere UVs (equator is at the top of the dome -> ZERO polar pinching!)
+        float2 p = _surface.diffuseTexcoord * float2(34.0, 17.0);
+        float craters = 0.0;
+        for (int i = 0; i < 3; i++) {
+            float sc = (i == 0) ? 1.0 : ((i == 1) ? 2.2 : 4.8);
+            float2 g = p * sc;
+            float2 cell = floor(g);
+            float2 f = fract(g) - 0.5;
+            float h = fract(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453);
+            float2 off = float2(fract(h * 17.3) - 0.5, fract(h * 43.1) - 0.5) * 0.44;
+            float d = length(f - off);
+            float r = 0.15 + 0.18 * fract(h * 9.7);
+            float pit = smoothstep(r, r * 0.42, d) * 0.72;
+            float rim = exp(-pow((d - r) * 14.0, 2.0)) * 0.30;
+            craters += (rim - pit) / sc;
+        }
+        // Subtle organic dark lunar terrain variation
+        float macro = sin(p.x * 0.55) * cos(p.y * 0.65) * 0.03;
+        float shade = clamp(0.085 + craters * 0.085 + macro, 0.008, 0.20);
+
+        // Gently light the curved horizon crest and fade the lower foreground smoothly into deep black
+        float3 N = normalize(_surface.normal);
+        float crest = pow(clamp(N.y, 0.0, 1.0), 2.4);
+        float3 lunarCol = float3(shade) * (0.08 + 0.92 * crest);
+        _output.color = float4(lunarCol, 1.0);
+        """
+        mat.shaderModifiers = [.fragment: moonShader]
+        sphere.materials = [mat]
+
+        let moonNode = SCNNode(geometry: sphere)
+        // Rotate 90° on X so the UV pole faces -Z (completely hidden) and the smooth equator forms the visible lunar horizon!
+        moonNode.eulerAngles = SCNVector3(CGFloat.pi * 0.5, 0, 0)
+        // Top of moon dome rises to y = +0.26 at z = +2.4 so it cleanly hides the very bottom base of the prism
+        moonNode.position = SCNVector3(0.0, -radius + 0.26, 2.4)
+        moonNode.renderingOrder = 0
+        root.addChildNode(moonNode)
+    }
+
+    private func setupMonochromeLighting(in root: SCNNode) {
         let amb = SCNLight()
         amb.type = .ambient
-        amb.color = NSColor(calibratedRed: 0.10, green: 0.13, blue: 0.20, alpha: 1.0)
-        amb.intensity = 85
+        amb.color = NSColor(calibratedWhite: 0.10, alpha: 1.0)
+        amb.intensity = 50
         let ambNode = SCNNode(); ambNode.light = amb
         root.addChildNode(ambNode)
 
-        let rim = SCNLight()
-        rim.type = .spot
-        rim.color = NSColor(calibratedRed: 0.78, green: 0.88, blue: 1.0, alpha: 1.0)
-        rim.intensity = 340
-        rim.spotInnerAngle = 25
-        rim.spotOuterAngle = 68
-        let rimNode = SCNNode(); rimNode.light = rim
-        rimNode.position = SCNVector3(0, 9.5, 4.0)
-        rimNode.look(at: SCNVector3(0, 1.5, 0))
-        root.addChildNode(rimNode)
-
-        incomingLight.type = .omni
-        incomingLight.color = NSColor(calibratedRed: 0.96, green: 0.98, blue: 1.0, alpha: 1.0)
-        incomingLight.intensity = 90
-        incomingLight.attenuationEndDistance = 14
-        let inNode = SCNNode(); inNode.light = incomingLight
-        inNode.position = SCNVector3(-3.2, 3.2, 2.2)
-        root.addChildNode(inNode)
-
-        let specs: [(NSColor, SCNVector3)] = [
-            (NSColor(calibratedRed: 1.00, green: 0.10, blue: 0.08, alpha: 1.0), SCNVector3(3.2, 2.8, 2.2)),
-            (NSColor(calibratedRed: 0.08, green: 0.95, blue: 0.30, alpha: 1.0), SCNVector3(4.2, 2.5, 2.4)),
-            (NSColor(calibratedRed: 0.45, green: 0.15, blue: 1.00, alpha: 1.0), SCNVector3(2.8, 2.3, 2.6))
-        ]
-        for (col, pos) in specs {
-            let l = SCNLight()
-            l.type = .omni
-            l.color = col
-            l.intensity = 85
-            l.attenuationEndDistance = 14
-            let n = SCNNode(); n.light = l; n.position = pos
-            root.addChildNode(n)
-            spectrumLights.append(l)
-        }
+        // Subtle overhead/back rim light (zero floating white specular dot inside the pyramid!)
+        let key = SCNLight()
+        key.type = .directional
+        key.color = NSColor(calibratedWhite: 0.80, alpha: 1.0)
+        key.intensity = 95
+        let keyNode = SCNNode(); keyNode.light = key
+        keyNode.eulerAngles = SCNVector3(-0.65, -0.35, 0)
+        root.addChildNode(keyNode)
     }
 
-    private func addSubtleStars(to root: SCNNode) {
-        let starGeom = SCNSphere(radius: 0.015)
-        let starMat = SCNMaterial()
-        starMat.lightingModel = .constant
-        starMat.diffuse.contents = NSColor(calibratedRed: 0.78, green: 0.86, blue: 1.0, alpha: 0.50)
-        starMat.emission.contents = NSColor(calibratedRed: 0.78, green: 0.86, blue: 1.0, alpha: 1.0)
-        starMat.emission.intensity = 0.45
-        starGeom.materials = [starMat]
-
-        for _ in 0..<70 {
-            let n = SCNNode(geometry: starGeom)
-            let s = CGFloat.random(in: 0.4...1.15)
-            n.scale = SCNVector3(s, s, s)
-            n.position = SCNVector3(
-                CGFloat.random(in: -22...22),
-                CGFloat.random(in: 1.6...14),
-                CGFloat.random(in: -28 ... -8)
-            )
-            root.addChildNode(n)
-        }
-    }
-
-    // MARK: - 100% NaN/Inf-Safe Apple Liquid Glass 3D Lyrics Material (Prismatic Beam Refraction)
-
-    private func makeAppleLiquidGlassMaterial(isFast: Bool) -> SCNMaterial {
-        let mat = SCNMaterial()
-        mat.lightingModel = .physicallyBased
-        mat.isDoubleSided = true
-        mat.diffuse.contents = NSColor(calibratedRed: 0.88, green: 0.94, blue: 1.0, alpha: 0.28)
-        mat.metalness.contents = 0.04
-        mat.roughness.contents = 0.05
-        mat.clearCoat.contents = 0.95
-        mat.clearCoatRoughness.contents = 0.03
-        mat.transparencyMode = .aOne
-        mat.transparency = 0.76
-
-        let liquidGlassShader = """
-        #pragma arguments
-        float beatBoost;
-        #pragma body
-        float nSq = dot(_surface.normal, _surface.normal);
-        float vSq = dot(_surface.view, _surface.view);
-        float3 N = (nSq > 1e-6 && isfinite(nSq)) ? (_surface.normal * rsqrt(nSq)) : float3(0.0, 0.0, 1.0);
-        float3 V = (vSq > 1e-6 && isfinite(vSq)) ? (_surface.view * rsqrt(vSq)) : float3(0.0, 0.0, 1.0);
-        float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
-        float fresnel = pow(max(1.0 - ndotv, 0.001), 2.2);
-
-        float phase = fract(N.x * 0.38 - N.y * 0.32 + _surface.position.x * 0.12 + 0.5);
-        float3 cRed    = float3(1.00, 0.10, 0.10);
-        float3 cOrange = float3(1.00, 0.42, 0.04);
-        float3 cYellow = float3(1.00, 0.84, 0.08);
-        float3 cGreen  = float3(0.06, 0.96, 0.30);
-        float3 cBlue   = float3(0.06, 0.48, 1.00);
-        float3 cViolet = float3(0.56, 0.14, 1.00);
-
-        float3 prism = mix(cRed, cOrange, smoothstep(0.00, 0.20, phase));
-        prism = mix(prism, cYellow, smoothstep(0.20, 0.38, phase));
-        prism = mix(prism, cGreen,  smoothstep(0.38, 0.56, phase));
-        prism = mix(prism, cBlue,   smoothstep(0.56, 0.76, phase));
-        prism = mix(prism, cViolet, smoothstep(0.76, 1.00, phase));
-
-        float boost = clamp(isfinite(beatBoost) ? beatBoost : 0.0, 0.0, 1.2);
-        float3 baseCol = any(isnan(_output.color.rgb)) || any(isinf(_output.color.rgb)) ? float3(0.0) : clamp(_output.color.rgb, float3(0.0), float3(2.0));
-        float3 specRim = float3(0.96, 0.98, 1.0) * fresnel * (0.65 + boost * 0.35);
-        float3 refracted = prism * (0.22 + fresnel * 0.82) * (0.72 + boost * 0.50);
-        float3 glassBody = float3(0.84, 0.90, 1.0) * (0.24 + 0.18 * ndotv);
-
-        float3 finalRGB = clamp(baseCol * 0.30 + glassBody + refracted + specRim, float3(0.0), float3(1.8));
-        _output.color = float4(finalRGB, clamp(0.52 + fresnel * 0.42, 0.0, 0.95));
-        """
-        mat.shaderModifiers = [.fragment: liquidGlassShader]
-        mat.setValue(Float(isFast ? 0.45 : 0.12), forKey: "beatBoost")
-        return mat
-    }
-
-    // MARK: - 3D Liquid Glass Lyrics Update API (Song Title is drawn in unbloomed 2D overlay!)
-
-    func update3DLyrics(current: String, visible: Bool, isFast: Bool) {
-        if !visible {
-            if let active = activeLyricNode {
-                activeLyricNode = nil
-                lastLyricText = ""
-                active.runAction(.sequence([.fadeOut(duration: 0.5), .removeFromParentNode()]))
-            }
-            return
-        }
-
-        if current != lastLyricText && !current.isEmpty {
-            show3DLiquidGlassLyric(current, isFast: isFast)
-        }
-    }
-
-    private func show3DLiquidGlassLyric(_ rawText: String, isFast: Bool) {
-        lastLyricText = rawText
-
-        if let old = activeLyricNode {
-            activeLyricNode = nil
-            let dur = isFast ? 0.25 : 0.95
-            let fade = SCNAction.fadeOut(duration: dur)
-            let drift = SCNAction.moveBy(x: 0, y: isFast ? 0.28 : 0.50, z: -0.35, duration: dur)
-            drift.timingMode = .easeIn
-            old.runAction(.sequence([.group([fade, drift]), .removeFromParentNode()]))
-        }
-
-        let wrapped = wrapLyric(rawText, maxCharsPerLine: 26)
-        let fontSize: CGFloat = isFast ? 0.38 : 0.33
-
-        let textGeom = SCNText(string: wrapped, extrusionDepth: 0.12)
-        textGeom.font = NSFont.systemFont(ofSize: fontSize, weight: isFast ? .heavy : .bold)
-        textGeom.chamferRadius = 0.022
-        textGeom.flatness = 0.2
-        textGeom.alignmentMode = CATextLayerAlignmentMode.center.rawValue
-
-        let liquidMat = makeAppleLiquidGlassMaterial(isFast: isFast)
-        textGeom.materials = [liquidMat]
-        activeLiquidMaterial = liquidMat
-
-        let node = SCNNode(geometry: textGeom)
-        let (minB, maxB) = node.boundingBox
-        let cx = (minB.x + maxB.x) * 0.5
-        let cy = (minB.y + maxB.y) * 0.5
-        let cz = (minB.z + maxB.z) * 0.5
-        node.pivot = SCNMatrix4MakeTranslation(cx, cy, cz)
-        node.renderingOrder = 5
-
-        let slot = lyricSlots3D[lyricSlotIndex % lyricSlots3D.count]
-        lyricSlotIndex += 1
-
-        node.eulerAngles = SCNVector3(0, slot.rotY, slot.rotZ)
-        node.opacity = 0.0
-
-        if isFast {
-            node.position = SCNVector3(slot.pos.x, slot.pos.y, slot.pos.z - 0.6)
-            node.scale = SCNVector3(0.86, 0.86, 0.86)
-            lyricsAnchorNode.addChildNode(node)
-            activeLyricNode = node
-
-            let fadeIn = SCNAction.fadeIn(duration: 0.16)
-            let popScale = SCNAction.scale(to: 1.0, duration: 0.20)
-            popScale.timingMode = .easeOut
-            let popPos = SCNAction.move(to: slot.pos, duration: 0.20)
-            popPos.timingMode = .easeOut
-            node.runAction(.group([fadeIn, popScale, popPos]))
-
-            let proj = projectPoint(slot.pos)
-            onFastLyricStrike?(CGPoint(x: CGFloat(proj.x), y: CGFloat(proj.y)))
-        } else {
-            node.position = SCNVector3(slot.pos.x, slot.pos.y - 0.32, slot.pos.z - 0.42)
-            lyricsAnchorNode.addChildNode(node)
-            activeLyricNode = node
-
-            let fadeIn = SCNAction.fadeIn(duration: 1.15)
-            fadeIn.timingMode = .easeOut
-            let glide = SCNAction.move(to: slot.pos, duration: 1.15)
-            glide.timingMode = .easeOut
-
-            let hoverUp = SCNAction.moveBy(x: 0, y: 0.10, z: 0.05, duration: 3.0)
-            hoverUp.timingMode = .easeInEaseOut
-            let hoverDown = SCNAction.moveBy(x: 0, y: -0.10, z: -0.05, duration: 3.0)
-            hoverDown.timingMode = .easeInEaseOut
-
-            node.runAction(.sequence([
-                .group([fadeIn, glide]),
-                .repeatForever(.sequence([hoverUp, hoverDown]))
-            ]))
-        }
-    }
-
-    private func wrapLyric(_ text: String, maxCharsPerLine: Int) -> String {
-        let words = text.split(separator: " ")
-        var lines: [String] = []
-        var current = ""
-        for w in words {
-            if current.isEmpty {
-                current = String(w)
-            } else if current.count + 1 + w.count <= maxCharsPerLine {
-                current += " " + w
-            } else {
-                lines.append(current)
-                current = String(w)
-            }
-        }
-        if !current.isEmpty { lines.append(current) }
-        return lines.prefix(3).joined(separator: "\n")
-    }
-
-    func forceShowPreviewLyric() {
-        activeLyricNode?.removeAllActions()
-        activeLyricNode?.opacity = 1.0
-    }
-
+    /// Subtle beat pulse ONLY on the 7 spectrum bands (keeps bloom very low and glass dark)
     func pulseBeams(intensity: CGFloat) {
-        beatEnergy = min(max(beatEnergy + intensity * 0.80, intensity), 1.15)
+        beatEnergy = min(max(beatEnergy + intensity * 0.65, intensity), 1.0)
         wavePhase = 0.0
-
-        if let lyric = activeLyricNode, intensity > 0.15 {
-            let s = 1.0 + 0.045 * intensity
-            let up = SCNAction.scale(to: s, duration: 0.08)
-            up.timingMode = .easeOut
-            let down = SCNAction.scale(to: 1.0, duration: 0.20)
-            down.timingMode = .easeInEaseOut
-            lyric.runAction(.sequence([up, down]), forKey: "lyricBeat")
-        }
     }
 
     private func startAnimationLoop() {
@@ -703,34 +651,19 @@ final class PrismSceneView: SCNView {
     private func stepAnimation() {
         let dt: CGFloat = 1.0 / 60.0
         beatEnergy = max(beatEnergy * 0.90, 0.0)
-        wavePhase += dt * 7.8
+        wavePhase += dt * 7.5
 
-        let idle = CGFloat(0.5 + 0.5 * sin(CACurrentMediaTime() * 1.35))
-
-        // Calibrated bloom: starts around 0.62, tight radius 7.5, threshold 0.82 -> crisp glowing beams, transparent glass!
         if let cam = cameraNode.camera {
-            cam.bloomIntensity = 0.60 + idle * 0.08 + beatEnergy * 0.55
-            cam.bloomBlurRadius = 7.5 + beatEnergy * 4.5
+            cam.bloomIntensity = 0.20 + beatEnergy * 0.18
         }
 
         if let loaded = loadedScene {
-            for (groupIdx, mats) in loaded.strandGroups.enumerated() {
-                let wave = max(0.0, 1.0 - abs(wavePhase - CGFloat(groupIdx) * 0.30) * 0.55)
-                let pulse = beatEnergy * (0.45 + 0.65 * wave)
-                for mat in mats {
-                    let isGlow = (mat.transparency < 0.7)
-                    let base: CGFloat = isGlow ? 0.32 : 1.22
-                    mat.emission.intensity = base + idle * 0.10 + pulse * 1.15
-                }
+            for (idx, mat) in loaded.spectrumMaterials.enumerated() {
+                let wave = max(0.0, 1.0 - abs(wavePhase - CGFloat(idx) * 0.35) * 0.55)
+                let pulse = beatEnergy * (0.4 + 0.6 * wave)
+                mat.emission.intensity = 0.22 + pulse * 0.75
             }
         }
-
-        incomingLight.intensity = 105 + beatEnergy * 160
-        for (i, l) in spectrumLights.enumerated() {
-            let wave = max(0.0, 1.0 - abs(wavePhase - CGFloat(i + 1) * 0.42) * 0.5)
-            l.intensity = 100 + beatEnergy * (130 + 130 * wave)
-        }
-        activeLiquidMaterial?.setValue(Float(0.15 + beatEnergy * 0.75), forKey: "beatBoost")
     }
 
     deinit {
