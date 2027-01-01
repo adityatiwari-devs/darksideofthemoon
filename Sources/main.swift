@@ -50,11 +50,20 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
     private var avgEnergy: Float = 0.002
     private var lastBeatTime: CFTimeInterval = 0
 
+    private var beatsFiredCount = 0
+
+    private func writeAudioLog(_ msg: String) {
+        let line = "\(Date()): \(msg)\n"
+        try? line.data(using: .utf8)?.write(to: URL(fileURLWithPath: "/tmp/livevideowallpaper_audio.log"))
+    }
+
     func start(allowPrompt: Bool = false) {
         guard !isRunning else { return }
+        let preflight = CGPreflightScreenCaptureAccess()
         // Never trigger the macOS Screen Recording popup unless the user explicitly requested it
-        if !allowPrompt && !CGPreflightScreenCaptureAccess() {
+        if !allowPrompt && !preflight {
             hasLiveAudio = false
+            writeAudioLog("AudioBeatDetector paused: CGPreflightScreenCaptureAccess=false (click 'Enable Live Bass Audio...' in menu bar)")
             return
         }
         isRunning = true
@@ -63,6 +72,7 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
                 guard let display = content.displays.first else {
                     self.isRunning = false
+                    self.writeAudioLog("AudioBeatDetector error: no display found")
                     return
                 }
 
@@ -81,9 +91,11 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
                 try await s.startCapture()
                 self.stream = s
                 self.hasLiveAudio = true
+                self.writeAudioLog("AudioBeatDetector ACTIVE (ScreenCaptureKit live audio capturing!)")
             } catch {
                 self.hasLiveAudio = false
                 self.isRunning = false
+                self.writeAudioLog("AudioBeatDetector failed: \(error.localizedDescription)")
             }
         }
     }
@@ -146,6 +158,10 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
             // Snappier curve: high beats register frequently and heavy bass drops slam hard
             let intensity = CGFloat(min(1.0, pow(raw, 1.20) * 1.18))
             if intensity >= 0.10 {
+                beatsFiredCount += 1
+                if beatsFiredCount <= 5 || beatsFiredCount % 25 == 0 {
+                    writeAudioLog(String(format: "BEAT #%d intensity=%.2f bassRMS=%.4f combined=%.4f", beatsFiredCount, intensity, bassRMS, combinedRMS))
+                }
                 DispatchQueue.main.async { [weak self] in
                     self?.onBeatDrop?(intensity)
                 }
@@ -1232,8 +1248,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 for p in self.prismViews {
                     p.pulseBeams(intensity: isFast ? 0.90 : 0.25)
                 }
-                if isFast && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
-                    self.triggerBeatShake(intensity: self.useStormWebMode ? 0.52 : 0.70)
+                if self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
+                    // Fallback when System Audio capture isn't granted yet: fire dramatic thunderstruck on fast hits
+                    // and punchy accent shakes on phrase transitions so the storm stays alive!
+                    self.triggerBeatShake(intensity: isFast ? 0.85 : 0.42)
                 }
             }
         }
