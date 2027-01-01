@@ -1,27 +1,37 @@
 # Dark Side of the Moon — Live macOS Wallpaper
 
-A native macOS menu bar live wallpaper app written in **Swift + WebKit + Three.js (offline)** + **AVFoundation** featuring a real-time 3D **Prism in the Storm** scene, **transparent 3D revolving Liquid Glass raindrop lyrics** (Hindi & English) colored purely by the prism's refracted light, **real-time dual-band beat-drop 3D camera shake**, and custom 4K video wallpaper support.
+A native macOS menu bar live wallpaper app written in **Swift + WebKit + Three.js (offline) + CoreAudio Process Tap + AVFoundation** featuring a real-time 3D **Prism in the Storm** scene, **transparent 3D Liquid Glass raindrop lyrics** (Hindi & English) colored purely by the prism's refracted light, **expanding bass-drop ocean shockwaves**, **song-adaptive storm weather**, and **beat/pitch-synced thunderstruck lightning**.
+
+> **Live Showcase & Download Page:** https://adityatiwari-devs.github.io/darksideofthemoon/
+> **One-Click macOS Installer:** [Download `DarkSideOfTheMoon-macOS.dmg` (v2.0.0)](https://github.com/adityatiwari-devs/darksideofthemoon/releases/latest/download/DarkSideOfTheMoon-macOS.dmg)
+
+![Dark Side of the Moon Live Wallpaper Preview](docs/assets/preview_shockwave.jpg)
 
 ## Highlights
 
-- **3D Prism in the Storm** — dark translucent glass pyramid in rippling reflective ocean water under storm clouds, wind streaks, 2,600 slanted raindrops, lightning & thunder, thin white incident beam, and a Snell's-law 7-band dispersed rainbow with subtle `UnrealBloomPass`.
-- **Transparent 3D Revolving Liquid Glass Lyrics (Hindi & English)**:
-  - Rendered inside the same Three.js `EffectComposer` via a custom `LiquidGlassShader` `ShaderPass` — no static preset colors; letters are clear Apple-style Liquid Glass that refract the live scene and pick up their colors purely from the prism's white beam, rainbow spectrum, and lightning.
-  - Whole-word animation (`~210 ms` fade, scale-up, sharpening focus) into centered 1–4 line stacks so Devanagari vowel marks (matras) and conjuncts never break.
-  - Clinging condensation micro-droplets and slow gravity-sliding water droplets bend and magnify both the letters and background.
-  - **Cinematic 3D Orbit & Depth Occlusion** — lyrics dynamically revolve 360° around the pyramid with randomized cinematic flight paths (foreground "come ahead" swoops, high apex glides, rainbow dives, wide spirals, and behind-the-glass passes with true 3D depth occlusion), while the camera smoothly follows in parallax.
-- **Intense Beat-Drop & High-Beat 3D Camera Shake** — real-time dual-band system audio detector via `ScreenCaptureKit` (sub-bass thuds + snappy kicks/high beats) drives a damped 3D camera jolt, sub-bass zoom punch, elastic lyric pop, and water-droplet jiggle while staying calm on quiet passages.
-- **Spotify & Apple Music Sync** — polls live playback metadata and timestamps, fetches synced `.lrc` lyrics from LRCLIB (spreading whole words proportionally when line-level timestamps are provided), and displays an unbloomed track pill cleanly above the Dock.
-- **Smart Power Management** — automatically pauses rendering when foreground windows cover the desktop, when the display sleeps, or when paused from the menu bar.
+- **3D Prism in the Storm** — dark translucent glass pyramid in rippling reflective ocean water under storm clouds, wind streaks, 2,600 slanted raindrops, lightning & thunder, thin white incident beam, and a Snell's-law 7-band dispersed rainbow with `UnrealBloomPass`.
+- **Transparent Liquid Glass Raindrop Lyrics (Hindi & English)**:
+  - Rendered directly inside `EffectComposer` via a custom `LiquidGlassShader` `ShaderPass` — colorless Apple-style Liquid Glass whose colors come purely from the prism's refracted rainbow, white beam, and lightning.
+  - Clinging condensation micro-droplets + gravity-sliding dripping water droplets bend and magnify both text and background, with a subtle bright-band readability guard over yellow/cyan rainbow bands and snare/hi-hat glass edge shimmer.
+  - Whole-word animation (`~210 ms` fade, scale-up, sharpening focus) so Devanagari matras & conjuncts never break.
+  - **Cinematic 3D Motion, Water Reflection & Frustum Clamp** — lyrics surprise-spawn around the scene, swoop toward the camera, pass behind the glass pyramid with true 3D depth occlusion, mirror onto the rippling ocean water below via `THREE.Reflector`, and stay clamped inside the visible frame.
+- **Native Audio-Only CoreAudio Process Tap (No Screen Recording Needed)** — taps real-time system audio on macOS 14.2+ for ultra-low-latency sub-bass drops, kicks, snares, and soaring vocal/lead pitch peaks.
+- **Expanding Ocean Shockwave Ripples** — bass drops radiate concentric wavefronts outward from the pyramid base, bending the reflected rainbow, prism, and lyrics across the dark water.
+- **Song-Adaptive Storm Weather** — stops rain completely on paused/silent or ultra-soft tracks, eases to mild drizzle on slow ballads, and ramps into a slanted downpour during heavy tracks and choruses.
+- **Selective Thunderstruck Lightning** — camera-relative glowing forked lightning bolts fire strictly on genuine heavy bass drops or high-pitch surges (tunable via `Subtle` / `Balanced` / `Intense` in the menu bar).
 - **Custom 4K Video Wallpaper Mode** — switch anytime from the menu bar to loop any local `.mp4`, `.mov`, `.mkv`, or `.webm` video (with automatic background HEVC conversion for VP9/AV1 via `ffmpeg`).
-
-## Requirements
-
-- macOS 13+ (Apple Silicon or Intel)
-- Xcode Command Line Tools (`xcode-select --install`) for building from source
 
 ## Quick Install
 
+### Option 1: Drag-and-Drop DMG (Recommended)
+1. Download [**DarkSideOfTheMoon-macOS.dmg**](https://github.com/adityatiwari-devs/darksideofthemoon/releases/latest/download/DarkSideOfTheMoon-macOS.dmg).
+2. Open the DMG and drag **LiveVideoWallpaper.app** into **Applications**.
+3. If macOS Gatekeeper flags the unsigned build on first launch, run once in Terminal:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/LiveVideoWallpaper.app
+   ```
+
+### Option 2: Build from Source
 ```bash
 git clone https://github.com/adityatiwari-devs/darksideofthemoon.git
 cd darksideofthemoon
@@ -29,26 +39,25 @@ chmod +x build.sh install.sh
 ./install.sh
 ```
 
-This compiles `LiveVideoWallpaper.app` (with all Three.js assets bundled offline), copies it to `/Applications`, and launches it automatically.
-
-## Build & Launch Manually
-
-```bash
-./build.sh
-open -n -a build/LiveVideoWallpaper.app --args --storm
-```
-
 ## Menu Bar Controls
 
 Click the **▶︎** icon in your top-right macOS menu bar:
+- **Live Audio status** (`Active ✓ (Audio-Only Tap)`)
 - **Prism in the Storm (Liquid Glass Lyrics)** (`⌘1`)
 - **3D Moon Prism (SceneKit)** (`⌘3`)
 - **Custom Video Wallpaper** / **Choose Video File…** (`⌘O`)
+- **Storm Mood** (`Auto (Audio-Reactive)` / `Calm Drizzle` / `Heavy Thunderstorm`)
+- **Thunder Sensitivity** (`Subtle` / `Balanced` / `Intense`)
+- **Ambient Rain & Thunder Sound** (`⌘S`)
+- **Beat-Drop Screen Shake & Shockwaves** (`⌘R`)
+- **Liquid Glass Lyrics** (`⌘L`)
 - **Pause / Resume Wallpaper** (`⌘P`)
-- **Beat-Drop Screen Shake** (`⌘R`) & **Enable Live Bass Audio…**
-- **Dynamic Lyrics** (`⌘L`)
-- **Launch at Login**
-- **Quit Live Wallpaper** (`⌘Q`)
+- **Launch at Login** & **Quit** (`⌘Q`)
+
+## Requirements
+
+- macOS 14.2+ for live audio-only CoreAudio Process Tap (macOS 13+ for wallpaper & synced lyrics)
+- Xcode Command Line Tools (`xcode-select --install`) only if building from source
 
 ## License
 

@@ -99,6 +99,7 @@ enum NeonTheme: String, CaseIterable {
 final class AudioBeatDetector: NSObject {
     var onBeatDrop: ((_ intensity: CGFloat) -> Void)?
     var onThunderPeak: ((_ intensity: CGFloat) -> Void)?
+    var onGlassShimmer: ((_ intensity: CGFloat) -> Void)?
     var onEnergyUpdate: ((_ energy: CGFloat) -> Void)?
     var onStatusChange: ((_ active: Bool, _ detail: String) -> Void)?
 
@@ -123,6 +124,7 @@ final class AudioBeatDetector: NSObject {
     private var smoothStormLevel: Float = 0.0
     private var lastBeatTime: CFTimeInterval = 0
     private var lastThunderTime: CFTimeInterval = 0
+    private var lastShimmerTime: CFTimeInterval = 0
     private var lastEnergyEmitTime: CFTimeInterval = 0
     private var beatsFiredCount = 0
     private var receivedNonZeroAudio = false
@@ -359,6 +361,15 @@ final class AudioBeatDetector: NSObject {
             let level = CGFloat(smoothStormLevel)
             DispatchQueue.main.async { [weak self] in
                 self?.onEnergyUpdate?(level)
+            }
+        }
+
+        // 3. Snare / Hi-hat micro-shimmer along Liquid Glass edges (subtle crystalline glint, no lightning!)
+        if highPitchRMS > max(avgHighPitch * 1.38, 0.028) && (now - lastShimmerTime) > 0.14 {
+            lastShimmerTime = now
+            let sh = CGFloat(min(1.0, max(0.25, (highPitchRMS - avgHighPitch) / max(avgHighPitch, 0.02) * 0.75)))
+            DispatchQueue.main.async { [weak self] in
+                self?.onGlassShimmer?(sh)
             }
         }
 
@@ -1436,6 +1447,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.triggerBeatShake(intensity: intensity)
             for sv in self.stormViews {
                 sv.triggerLightning()
+            }
+        }
+        beatDetector.onGlassShimmer = { [weak self] intensity in
+            guard let self = self, !self.isPaused else { return }
+            for sv in self.stormViews {
+                sv.triggerGlassShimmer(intensity)
             }
         }
         beatDetector.onEnergyUpdate = { [weak self] energy in
