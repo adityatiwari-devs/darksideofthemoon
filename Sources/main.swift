@@ -2,7 +2,6 @@ import Cocoa
 import AVFoundation
 import CoreAudio
 import AudioToolbox
-import IOKit.ps
 import CoreGraphics
 import CoreMedia
 import CryptoKit
@@ -1428,15 +1427,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var stormSoundEnabled: Bool = false
     private var stormMood: StormMood = .auto
     private var thunderSensitivity: ThunderSensitivity = .balanced
-    private var batterySaverAuto: Bool = true
-    private var isCurrentlyOnBattery: Bool = false
     private var audioStatusText: String = "Live Audio: Starting…"
     private var neonTheme: NeonTheme = .cyan
 
     private var currentVideoItem: NSMenuItem?
     private var powerStatusItem: NSMenuItem?
     private var audioStatusItem: NSMenuItem?
-    private var batterySaverMenuItem: NSMenuItem?
     private var stormModeMenuItem: NSMenuItem?
     private var prismModeMenuItem: NSMenuItem?
     private var videoModeMenuItem: NSMenuItem?
@@ -1466,10 +1462,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if defaults.object(forKey: "lyricsEnabled") != nil {
             lyricsEnabled = defaults.bool(forKey: "lyricsEnabled")
         }
-        if defaults.object(forKey: "batterySaverAuto") != nil {
-            batterySaverAuto = defaults.bool(forKey: "batterySaverAuto")
-        }
-        isCurrentlyOnBattery = isSystemOnBattery()
         if let savedTheme = defaults.string(forKey: "neonTheme"),
            let parsed = NeonTheme(rawValue: savedTheme) {
             neonTheme = parsed
@@ -1636,37 +1628,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Detects whether Mac is unplugged on battery or in macOS Low Power Mode
-    private func isSystemOnBattery() -> Bool {
-        if ProcessInfo.processInfo.isLowPowerModeEnabled { return true }
-        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let type = IOPSGetProvidingPowerSourceType(blob)?.takeRetainedValue() as String? else {
-            return false
-        }
-        return type == kIOPSBatteryPowerValue
-    }
-
-    private func updateBatterySaverMode(force: Bool = false) {
-        let onBattery = isSystemOnBattery()
-        let shouldSave = batterySaverAuto && onBattery
-        if force || onBattery != isCurrentlyOnBattery {
-            isCurrentlyOnBattery = onBattery
-            for sv in stormViews { sv.setBatterySaver(shouldSave) }
-            updateMenuStates()
-        }
-    }
-
     /// Pauses WebGL, video, audio tap, AND lyrics polling automatically when foreground apps cover the desktop!
     private var launchDate = Date()
 
     private func startDesktopOcclusionMonitor() {
         launchDate = Date()
         occlusionTimer?.invalidate()
-        let t = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             self?.checkDesktopOcclusion()
-            self?.updateBatterySaverMode()
         }
-        t.tolerance = 0.8
+        t.tolerance = 0.5
         occlusionTimer = t
     }
 
@@ -1748,7 +1719,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queuePlayer?.play()
             if lyricsEnabled { lyricsEngine.resume() }
             if beatShakeEnabled { beatDetector.start() }
-            updateBatterySaverMode(force: true)
         }
         updateMenuStates()
     }
@@ -1890,7 +1860,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 stormView.setLyricsEnabled(lyricsEnabled)
                 stormView.setStormMood(stormMood.jsValue)
                 stormView.setStormSound(stormSoundEnabled)
-                stormView.setBatterySaver(batterySaverAuto && isSystemOnBattery())
                 stormView.setPaused(isPaused || isDesktopCovered)
                 stormViews.append(stormView)
 
@@ -1983,12 +1952,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handlePowerStateChange),
-            name: NSNotification.Name.NSProcessInfoPowerStateDidChange,
-            object: nil
-        )
         let wsCenter = NSWorkspace.shared.notificationCenter
         wsCenter.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
         wsCenter.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.willSleepNotification, object: nil)
@@ -1998,12 +1961,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wsCenter.addObserver(self, selector: #selector(handleWindowActivityChange), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         wsCenter.addObserver(self, selector: #selector(handleWindowActivityChange), name: NSWorkspace.didHideApplicationNotification, object: nil)
         wsCenter.addObserver(self, selector: #selector(handleWindowActivityChange), name: NSWorkspace.didUnhideApplicationNotification, object: nil)
-    }
-
-    @objc private func handlePowerStateChange() {
-        DispatchQueue.main.async { [weak self] in
-            self?.updateBatterySaverMode(force: true)
-        }
     }
 
     @objc private func handleWindowActivityChange() {
@@ -2171,11 +2128,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(lyrItem)
         self.lyricsMenuItem = lyrItem
 
-        let battItem = NSMenuItem(title: "Auto Battery Saver (Low Power on Battery)", action: #selector(toggleBatterySaver), keyEquivalent: "b")
-        battItem.target = self
-        menu.addItem(battItem)
-        self.batterySaverMenuItem = battItem
-
         let themeMenuParent = NSMenuItem(title: "Neon Color", action: nil, keyEquivalent: "")
         let themeSub = NSMenu()
         for t in NeonTheme.allCases {
@@ -2232,15 +2184,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         muteMenuItem?.title = isMuted ? "Unmute Video Audio" : "Mute Video Audio"
         pauseMenuItem?.title = isPaused ? "Resume Wallpaper" : "Pause Wallpaper"
         if isPaused {
-            powerStatusItem?.title = "Power: Paused (0% Background)"
+            powerStatusItem?.title = "Status: Paused (0% Background)"
         } else if isDesktopCovered {
-            powerStatusItem?.title = "Power: Sleeping (Desktop Covered — 0%)"
-        } else if batterySaverAuto && isCurrentlyOnBattery {
-            powerStatusItem?.title = "Power: Battery Saver (Low GPU)"
+            powerStatusItem?.title = "Status: Sleeping (Desktop Covered — 0%)"
         } else {
-            powerStatusItem?.title = "Power: Full Retina (60 FPS)"
+            powerStatusItem?.title = "Status: Live (Full 60 FPS Retina)"
         }
-        batterySaverMenuItem?.state = batterySaverAuto ? .on : .off
         audioStatusItem?.title = audioStatusText
         shakeMenuItem?.state = beatShakeEnabled ? .on : .off
         stormSoundMenuItem?.state = stormSoundEnabled ? .on : .off
@@ -2321,13 +2270,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         beatShakeEnabled.toggle()
         defaults.set(beatShakeEnabled, forKey: "beatShakeEnabled")
         if beatShakeEnabled && !(isPaused || isDesktopCovered) { beatDetector.start() } else { beatDetector.stop() }
-        updateMenuStates()
-    }
-
-    @objc private func toggleBatterySaver() {
-        batterySaverAuto.toggle()
-        defaults.set(batterySaverAuto, forKey: "batterySaverAuto")
-        updateBatterySaverMode(force: true)
         updateMenuStates()
     }
 

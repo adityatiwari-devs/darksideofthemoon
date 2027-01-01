@@ -22,7 +22,6 @@ swiftc -O \
   -framework AVFoundation \
   -framework CoreAudio \
   -framework AudioToolbox \
-  -framework IOKit \
   -framework QuartzCore \
   -framework CoreGraphics \
   -framework CoreMedia \

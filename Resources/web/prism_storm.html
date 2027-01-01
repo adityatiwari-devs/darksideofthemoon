@@ -458,10 +458,9 @@ lyricReflectMesh.renderOrder = 7;
 scene.add(lyricReflectMesh);
 
 // Toggle lyricReflectMesh ON strictly inside water's Reflector pass so main Liquid Glass view stays untouched!
-// Also hide tiny rain particles/streaks in blurred water reflection & throttle reflection pass to half-rate on Battery Saver.
+// Also hide tiny rain particles/streaks in blurred water reflection (visually identical, lighter GPU).
 const _origWaterBeforeRender = water.onBeforeRender;
 water.onBeforeRender = function(renderer, scn, camera, geo, mat, grp) {
-  if (batterySaver && window.__frameCount > 2 && (window.__frameCount & 1) === 1) return;
   const prevRainVis = rain.visible;
   const prevStreakVis = streaks.visible;
   rain.visible = false;
@@ -1248,14 +1247,12 @@ comp.addPass(liquidPass);
 
 let far = 1, t0 = performance.now(), intro = true;
 let isPaused = false;
-let batterySaver = false;
 let animHandle = 0;
 let fallbackTimer = 0;
 
 function size() {
   const w = Math.max(innerWidth, 1), h = Math.max(innerHeight, 1);
-  const maxDpr = batterySaver ? 1.0 : 2;
-  const dpr = Math.min(devicePixelRatio, maxDpr);
+  const dpr = Math.min(devicePixelRatio, 2);
   R.setPixelRatio(dpr);
   R.setSize(w, h);
   comp.setSize(w, h);
@@ -1327,30 +1324,17 @@ function startRenderLoop() {
   if (!animHandle) {
     animHandle = requestAnimationFrame(rafLoop);
   }
-  // Lightweight watchdog only for desktop-level WKWebView when macOS pauses rAF
+  // Lightweight 60fps watchdog only for desktop-level WKWebView when macOS pauses rAF
   if (!fallbackTimer) {
-    const intervalMs = batterySaver ? 42 : 24;
     fallbackTimer = setInterval(() => {
       if (isPaused) { stopRenderLoop(); return; }
       const now = performance.now();
-      const stallGap = batterySaver ? 40 : 24;
-      if ((now - lastRenderWallMs) >= stallGap) {
+      if ((now - lastRenderWallMs) >= 16) {
         renderFrame(now);
       }
-    }, intervalMs);
+    }, 16);
   }
 }
-
-window.setBatterySaver = function(enabled) {
-  const next = !!enabled;
-  if (next === batterySaver) return;
-  batterySaver = next;
-  size();
-  if (!isPaused) {
-    stopRenderLoop();
-    startRenderLoop();
-  }
-};
 
 window.setPaused = function(paused) {
   const next = !!paused;
@@ -1458,9 +1442,8 @@ const _prevClearColor = new T.Color();
 window.__frameCount = 0;
 function renderFrame(now) {
   if (isPaused && hasRenderedFirstFrame) return;
-  // Cap frame pacing cleanly (~25 FPS in Battery Saver, 60 FPS plugged in) and avoid double-renders
-  const minFrameMs = batterySaver ? 38 : 14;
-  if (hasRenderedFirstFrame && (now - lastRenderWallMs) < minFrameMs) return;
+  // Smooth full 60 FPS pacing while live; avoid double-rendering if rAF and watchdog fire together
+  if (hasRenderedFirstFrame && (now - lastRenderWallMs) < 12) return;
   lastRenderWallMs = now;
   hasRenderedFirstFrame = true;
   window.__frameCount++;

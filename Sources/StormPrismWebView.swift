@@ -102,10 +102,6 @@ final class StormPrismWebView: NSView, WKNavigationDelegate {
         runJS("window.setPaused && window.setPaused(\(paused ? "true" : "false"));")
     }
 
-    func setBatterySaver(_ enabled: Bool) {
-        runJS("window.setBatterySaver && window.setBatterySaver(\(enabled ? "true" : "false"));")
-    }
-
     func setLyricsEnabled(_ enabled: Bool) {
         runJS("window.setLyricsEnabled && window.setLyricsEnabled(\(enabled ? "true" : "false"));")
     }
