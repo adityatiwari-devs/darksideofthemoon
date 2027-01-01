@@ -117,6 +117,10 @@ final class AudioBeatDetector: NSObject {
     private var avgEnergy: Float = 0.002
     private var avgBass: Float = 0.002
     private var avgHighPitch: Float = 0.002
+    private var slowBassAvg: Float = 0.002
+    private var slowPunchAvg: Float = 0.002
+    private var recentBeatActivity: Float = 0.0
+    private var smoothStormLevel: Float = 0.0
     private var lastBeatTime: CFTimeInterval = 0
     private var lastThunderTime: CFTimeInterval = 0
     private var lastEnergyEmitTime: CFTimeInterval = 0
@@ -307,16 +311,12 @@ final class AudioBeatDetector: NSObject {
         avgBass = avgBass * 0.96 + bassRMS * 0.04
         avgHighPitch = avgHighPitch * 0.95 + highPitchRMS * 0.05
 
-        let now = CACurrentMediaTime()
+        // Slow musical heaviness trackers (distinguishes soft acoustic ballads from heavy bass/drum tracks!)
+        slowBassAvg = slowBassAvg * 0.992 + bassRMS * 0.008
+        slowPunchAvg = slowPunchAvg * 0.990 + punchRMS * 0.010
+        recentBeatActivity *= 0.992
 
-        // Continuous audio-energy feed (~5 Hz) to drive reactive storm rain, wind gusts & fall speed
-        if (now - lastEnergyEmitTime) > 0.20 {
-            lastEnergyEmitTime = now
-            let normEnergy = CGFloat(min(max((avgEnergy - 0.004) / 0.085, 0.0), 1.0))
-            DispatchQueue.main.async { [weak self] in
-                self?.onEnergyUpdate?(normEnergy)
-            }
-        }
+        let now = CACurrentMediaTime()
 
         // 1. Punchy beats -> 3D camera shake + ocean shockwave ripple (calm on soft passages!)
         let dropThreshold = max(avgEnergy * 1.56, 0.048)
@@ -327,13 +327,38 @@ final class AudioBeatDetector: NSObject {
             let raw = min(max(spikeRatio * 0.58 * loudnessScale, 0.0), 1.0)
             let intensity = CGFloat(min(1.0, pow(raw, 1.45)))
             if intensity >= 0.14 {
+                recentBeatActivity = min(1.0, recentBeatActivity + Float(intensity) * 0.38)
                 beatsFiredCount += 1
                 if beatsFiredCount <= 5 || beatsFiredCount % 30 == 0 {
-                    writeAudioLog(String(format: "BEAT #%d intensity=%.2f bass=%.4f hiPitch=%.4f", beatsFiredCount, intensity, bassRMS, highPitchRMS))
+                    writeAudioLog(String(format: "BEAT #%d intensity=%.2f storm=%.2f bass=%.4f punch=%.4f", beatsFiredCount, intensity, smoothStormLevel, slowBassAvg, slowPunchAvg))
                 }
                 DispatchQueue.main.async { [weak self] in
                     self?.onBeatDrop?(intensity)
                 }
+            }
+        }
+
+        // Continuous song-type storm intensity feed (~4 Hz):
+        // Soft/quiet/acoustic songs -> 0.0..0.22 (stopped or mild mist)
+        // Mid-tempo groove          -> 0.35..0.65 (steady rain)
+        // Heavy bass/rock/EDM drops -> 0.72..1.00 (intense driving thunderstorm)
+        if (now - lastEnergyEmitTime) > 0.25 {
+            lastEnergyEmitTime = now
+            let bassScore = min(max((slowBassAvg - 0.032) / 0.135, 0.0), 1.0)
+            let punchScore = min(max((slowPunchAvg - 0.022) / 0.085, 0.0), 1.0)
+            let rawHeavy: Float
+            if avgEnergy < 0.012 {
+                // Silent / paused -> completely stop rain
+                rawHeavy = 0.0
+            } else {
+                rawHeavy = min(1.0, bassScore * 0.45 + punchScore * 0.30 + recentBeatActivity * 0.45)
+            }
+            // Smooth curve: keeps soft songs very mild/stopped, ramps dramatically on heavy songs
+            let shaped = pow(rawHeavy, 1.45)
+            smoothStormLevel = smoothStormLevel * 0.82 + shaped * 0.18
+            let level = CGFloat(smoothStormLevel)
+            DispatchQueue.main.async { [weak self] in
+                self?.onEnergyUpdate?(level)
             }
         }
 
@@ -1463,8 +1488,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             if self.useStormWebMode && !self.beatDetector.hasLiveAudio {
-                // Smooth fallback weather energy when live system audio capture isn't granted yet
-                let fallbackEnergy: CGFloat = !visible ? 0.14 : (isFast ? 0.88 : 0.44)
+                // Smooth fallback weather energy when live system audio capture isn't active
+                let fallbackEnergy: CGFloat = !visible ? 0.0 : (isFast ? 0.88 : 0.24)
                 for sv in self.stormViews { sv.updateAudioEnergy(fallbackEnergy) }
             }
             if lineChanged && visible {
