@@ -320,16 +320,16 @@ final class AudioBeatDetector: NSObject {
 
         let now = CACurrentMediaTime()
 
-        // 1. Punchy beats -> 3D camera shake + ocean shockwave ripple (calm on soft passages!)
-        let dropThreshold = max(avgEnergy * 1.56, 0.048)
-        if combinedRMS > dropThreshold && (now - lastBeatTime) > 0.24 {
+        // 1. Selective punchy beats -> damped 3D camera shake + ocean shockwave (lower frequency so lyrics stay effortless to read!)
+        let dropThreshold = max(avgEnergy * 1.78, 0.068)
+        if combinedRMS > dropThreshold && (now - lastBeatTime) > 0.46 {
             lastBeatTime = now
-            let spikeRatio = (combinedRMS - avgEnergy) / max(avgEnergy, 0.025)
-            let loudnessScale = min(max((combinedRMS - 0.040) / 0.16, 0.0), 1.0)
-            let raw = min(max(spikeRatio * 0.58 * loudnessScale, 0.0), 1.0)
-            let intensity = CGFloat(min(1.0, pow(raw, 1.45)))
-            if intensity >= 0.14 {
-                recentBeatActivity = min(1.0, recentBeatActivity + Float(intensity) * 0.38)
+            let spikeRatio = (combinedRMS - avgEnergy) / max(avgEnergy, 0.032)
+            let loudnessScale = min(max((combinedRMS - 0.055) / 0.18, 0.0), 1.0)
+            let raw = min(max(spikeRatio * 0.52 * loudnessScale, 0.0), 1.0)
+            let intensity = CGFloat(min(1.0, pow(raw, 1.65) * 0.82))
+            if intensity >= 0.18 {
+                recentBeatActivity = min(1.0, recentBeatActivity + Float(intensity) * 0.42)
                 beatsFiredCount += 1
                 if beatsFiredCount <= 5 || beatsFiredCount % 30 == 0 {
                     writeAudioLog(String(format: "BEAT #%d intensity=%.2f storm=%.2f bass=%.4f punch=%.4f", beatsFiredCount, intensity, smoothStormLevel, slowBassAvg, slowPunchAvg))
