@@ -119,6 +119,11 @@ final class StormPrismWebView: NSView, WKNavigationDelegate {
         runJS(String(format: "window.triggerBeatShake && window.triggerBeatShake(%.3f);", clamped))
     }
 
+    func updateAudioEnergy(_ energy: CGFloat) {
+        let clamped = min(max(energy, 0.0), 1.0)
+        runJS(String(format: "window.updateAudioEnergy && window.updateAudioEnergy(%.3f);", clamped))
+    }
+
     func updateLyrics(jsonPayload: String) {
         runJS("window.updateLyricState && window.updateLyricState(\(jsonPayload));")
     }

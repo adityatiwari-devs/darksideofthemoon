@@ -85,20 +85,45 @@ function whiteBeam(){beam.forEach(m=>{scene.remove(m);m.geometry.dispose()});
  beam=[poly([s.clone().sub(perp),P.clone().sub(perp),P.clone().add(perp),s.clone().sub(perp),P.clone().add(perp),s.clone().add(perp)],0xf4f6ff,1,2),halo(s,P,.14,0xffffff,.5),halo(s,P,.5,0xbfd4ff,.15)]}
 whiteBeam();
 
-// ---- water over the moon (UNCHANGED) ----
+// ---- water over the moon (with expanding bass-drop shockwave ripples radiating from the pyramid base!) ----
 const U={t:{value:0},f:{value:0},fall:{value:0},wind:{value:.12},len:{value:.24},amt:{value:.6},swirl:{value:0},gust:{value:0},drift:{value:0}};
+const SHOCK_SLOTS = 3;
+const shockRings = [new T.Vector3(-100, 0, 0), new T.Vector3(-100, 0, 0), new T.Vector3(-100, 0, 0)];
+let shockCursor = 0;
+function emitShockwave(strength) {
+  const s = Math.min(1.0, Math.max(0.0, strength));
+  if (s < 0.20) return;
+  shockRings[shockCursor].set(U.t.value, s, 0);
+  shockCursor = (shockCursor + 1) % SHOCK_SLOTS;
+}
+
 const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,textureHeight:1024,clipBias:.003,shader:{
- uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},t:{value:0},f:{value:0},amt:{value:.6},gust:{value:0}},
+ uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},t:{value:0},f:{value:0},amt:{value:.6},gust:{value:0},uShock:{value:shockRings}},
  vertexShader:'uniform mat4 textureMatrix;varying vec4 r;varying vec3 w;void main(){r=textureMatrix*vec4(position,1.);w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}',
- fragmentShader:`uniform sampler2D tDiffuse;uniform float t,f,amt,gust;varying vec4 r;varying vec3 w;
+ fragmentShader:`uniform sampler2D tDiffuse;uniform float t,f,amt,gust;uniform vec3 uShock[3];varying vec4 r;varying vec3 w;
  float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);}
- void main(){vec2 p=w.xz,s=vec2(0.);float dist=length(cameraPosition-w);
+ void main(){vec2 p=w.xz,s=vec2(0.);float dist=length(cameraPosition-w),rad=length(p);
   float q=1.6,amp=.045,ang=.3;
   for(int i=0;i<6;i++){vec2 d=vec2(cos(ang),sin(ang));s+=d*amp*cos(dot(d,p)*q+t*sqrt(q*4.)+2.*h(vec2(float(i))));q*=1.55;amp*=.78;ang+=2.4;}
   vec2 g=p*2.2,c=floor(g);
   for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){vec2 k=c+vec2(i,j);float age=fract(t*.9+h(k));
    vec2 v=g-k-vec2(h(k+3.),h(k+7.));float d=length(v),x=d-age*.9;
    s+=v/max(d,.001)*sin(x*38.)*exp(-x*x*90.)*(1.-age)*(1.-age)*.16*step(h(k+11.),amt);}
+  // Expanding concentric bass-drop shockwave rings radiating outward from the glass pyramid base!
+  float shockGlow=0.;
+  vec2 radialDir=p/max(rad,.001);
+  for(int i=0;i<3;i++){
+   float age=t-uShock[i].x;
+   float str=uShock[i].y;
+   if(age>=0.&&age<2.4&&str>.01){
+    float front=1.75+age*11.5;
+    float dr=rad-front;
+    float env=exp(-dr*dr*0.95)*pow(max(0.,1.-age/2.4),1.4)*str;
+    // Physical radial crest normal warp + trailing ripple harmonic
+    s+=radialDir*(sin(dr*4.2)*0.48+sin(dr*8.5)*0.16)*env;
+    shockGlow+=exp(-dr*dr*2.6)*pow(max(0.,1.-age/2.4),1.25)*str;
+   }
+  }
   s*=(1.+abs(gust)*2.2)/(1.+dist*.035);
   vec3 n=normalize(vec3(-s.x,1.,-s.y)),view=normalize(cameraPosition-w);
   float fr=.04+.96*pow(1.-max(dot(n,view),0.),5.);
@@ -106,6 +131,8 @@ const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,text
   vec3 ref=vec3(0.);for(int i=-2;i<=2;i++)ref+=texture2D(tDiffuse,uv+vec2(0.,float(i)*.004)).rgb*.2;
   vec3 sky=vec3(.02,.03,.045)+vec3(.3,.36,.5)*f;
   vec3 col=vec3(.002,.006,.01)+ref*min(1.,fr*2.+.22)+sky*fr*2.;
+  // Subtle shimmering wavefront crest picking up reflected rainbow & storm light
+  col+=mix(vec3(.35,.55,.88),ref*1.65+vec3(.22),0.68)*shockGlow*0.36;
   float glint=pow(max(dot(reflect(-view,n),normalize(vec3(-.3,.25,-1.))),0.),60.);
   col+=vec3(.5,.6,.75)*glint*(.12+f);
   gl_FragColor=vec4(mix(col,vec3(.012,.015,.02)+vec3(.1,.12,.18)*f,smoothstep(14.,50.,length(p))),1.);}`}});
@@ -202,14 +229,38 @@ function thunder(){if(!audio)return;const len=3.5,b=audio.createBuffer(1,audio.s
 $('s').onclick=()=>{if(audio){audio.close();audio=air=null}else{audio=new AudioContext();windSound();next=performance.now()+300}$('s').textContent='Storm sound: '+(audio?'on':'off')};
 const RAIN=[['drizzle',3.5,.03,.1,.25,0],['downpour',7,.08,.42,1,0],['wind from the left',5.5,.55,.34,.75,0],['wind from the right',5.5,-.55,.34,.75,0],['swirling gusts',4,.15,.2,.7,.45]];
 let air=null,speed=8,pick=-1,cur=0,last=performance.now(),since=last;
+let targetAudioEnergy = 0.35, smoothAudioEnergy = 0.35, hasAudioEnergy = false;
+window.updateAudioEnergy = function(e) {
+  targetAudioEnergy = Math.min(1.0, Math.max(0.0, Number(e) || 0));
+  hasAudioEnergy = true;
+};
 $('p').onclick=()=>{pick=pick<RAIN.length-1?pick+1:-1;since=performance.now();$('p').textContent='Rain: '+(pick<0?'auto':RAIN[pick][0])};
 function storm(now){const dt=Math.min(.05,(now-last)/1000);last=now;
  if(pick<0&&now-since>10000){cur=(cur+1)%RAIN.length;since=now}
- const R2=RAIN[pick<0?cur:pick],k2=1-Math.exp(-dt*1.2);
- ['wind','len','amt','swirl'].forEach((n,i)=>U[n].value+=(R2[i+2]-U[n].value)*k2);
- speed+=(R2[1]-speed)*k2;U.fall.value=(U.fall.value+speed*dt)%9;water.material.uniforms.amt.value=U.amt.value;
+ smoothAudioEnergy += (targetAudioEnergy - smoothAudioEnergy) * Math.min(1.0, dt * 1.8);
+ const R2=RAIN[pick<0?cur:pick],k2=1-Math.exp(-dt*1.35);
+ if(pick<0&&hasAudioEnergy){
+  // Audio-reactive weather: calm mist on soft ballads -> fierce slanted downpour on choruses & drops!
+  const e=smoothAudioEnergy;
+  const windSign=Math.sin(now*.00007)>=0?1:-1;
+  const tSpeed=3.2+e*5.2;
+  const tWind=windSign*(0.04+e*0.58);
+  const tLen=0.10+e*0.36;
+  const tAmt=0.20+e*0.80;
+  const tSwirl=e>0.55?(e-0.55)*0.95:0.04;
+  U.wind.value+=(tWind-U.wind.value)*k2;
+  U.len.value+=(tLen-U.len.value)*k2;
+  U.amt.value+=(tAmt-U.amt.value)*k2;
+  U.swirl.value+=(tSwirl-U.swirl.value)*k2;
+  speed+=(tSpeed-speed)*k2;
+ }else{
+  ['wind','len','amt','swirl'].forEach((n,i)=>U[n].value+=(R2[i+2]-U[n].value)*k2);
+  speed+=(R2[1]-speed)*k2;
+ }
+ U.fall.value=(U.fall.value+speed*dt)%9;water.material.uniforms.amt.value=U.amt.value;
  const tt=now/1000,g=Math.max(0,Math.sin(tt*.43)+.6*Math.sin(tt*1.13+2)+.3*Math.sin(tt*2.9))/1.9,dir=U.wind.value<-.1?-1:1;
- U.gust.value=dir*g*.45;water.material.uniforms.gust.value=U.gust.value;U.drift.value+=dt*dir*(.04+g*.14);
+ const energyGustBoost = hasAudioEnergy ? (0.45 + smoothAudioEnergy * 0.95) : 1.0;
+ U.gust.value=dir*g*.45*energyGustBoost;water.material.uniforms.gust.value=U.gust.value;U.drift.value+=dt*dir*(.04+g*.14*energyGustBoost);
  if(air){air.gain.gain.setTargetAtTime(.05+g*.22,audio.currentTime,.3);air.bp.frequency.setTargetAtTime(280+g*520,audio.currentTime,.3)}
  U.t.value=now/1000%1000;const wu=water.material.uniforms;wu.t.value=U.t.value;wu.f.value=U.f.value;
  // Lightning is triggered on high beat drops (no random timer strikes!)
@@ -1173,6 +1224,7 @@ window.triggerStormLightning = function() {
   hit = performance.now();
   makeBolt();
   thunder();
+  emitShockwave(0.95);
 };
 
 // Physically-damped 3D camera & scene shake for heavy bass thuds, beat drops, and thunder
@@ -1191,6 +1243,10 @@ window.triggerBeatShake = function(intensity) {
   shakeTrauma = Math.min(1.0, Math.max(shakeTrauma, v * 1.15));
   shakeKickZ = Math.min(1.0, shakeKickZ + v * 1.05);
   shakeSeed = Math.random() * 100.0;
+  // Radiate an expanding concentric shockwave ripple across the ocean water from the pyramid base!
+  if (v >= 0.26) {
+    emitShockwave(v);
+  }
   // Heavy thuds also shake sliding water droplets noticeably downward!
   if (v > 0.22) {
     for (let i = 0; i < 7; i++) {

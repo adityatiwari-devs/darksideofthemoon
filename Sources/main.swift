@@ -41,6 +41,7 @@ enum NeonTheme: String, CaseIterable {
 final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
     var onBeatDrop: ((_ intensity: CGFloat) -> Void)?
     var onThunderPeak: ((_ intensity: CGFloat) -> Void)?
+    var onEnergyUpdate: ((_ energy: CGFloat) -> Void)?
 
     private var stream: SCStream?
     private let audioQueue = DispatchQueue(label: "com.livevideowallpaper.audio", qos: .userInteractive)
@@ -55,6 +56,7 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
     private var avgHighPitch: Float = 0.002
     private var lastBeatTime: CFTimeInterval = 0
     private var lastThunderTime: CFTimeInterval = 0
+    private var lastEnergyEmitTime: CFTimeInterval = 0
 
     private var beatsFiredCount = 0
 
@@ -166,7 +168,16 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
 
         let now = CACurrentMediaTime()
 
-        // 1. Regular punchy beats -> 3D camera shake ONLY (never lightning!)
+        // Continuous audio-energy feed (~5 Hz) to drive reactive storm rain, wind gusts & fall speed
+        if (now - lastEnergyEmitTime) > 0.20 {
+            lastEnergyEmitTime = now
+            let normEnergy = CGFloat(min(max((avgEnergy - 0.004) / 0.085, 0.0), 1.0))
+            DispatchQueue.main.async { [weak self] in
+                self?.onEnergyUpdate?(normEnergy)
+            }
+        }
+
+        // 1. Regular punchy beats -> 3D camera shake + ocean shockwave ripple!
         let dropThreshold = max(avgEnergy * 1.34, 0.024)
         if combinedRMS > dropThreshold && (now - lastBeatTime) > 0.13 {
             lastBeatTime = now
@@ -1243,6 +1254,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 sv.triggerLightning()
             }
         }
+        beatDetector.onEnergyUpdate = { [weak self] energy in
+            guard let self = self, !self.isPaused else { return }
+            for sv in self.stormViews {
+                sv.updateAudioEnergy(energy)
+            }
+        }
         if beatShakeEnabled {
             beatDetector.start()
         }
@@ -1280,6 +1297,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 for view in self.lyricsViews {
                     view.update(current: curr, trackInfo: trackInfo, visible: visible && self.lyricsEnabled, isFast: isFast)
                 }
+            }
+            if self.useStormWebMode && !self.beatDetector.hasLiveAudio {
+                // Smooth fallback weather energy when live system audio capture isn't granted yet
+                let fallbackEnergy: CGFloat = !visible ? 0.14 : (isFast ? 0.88 : 0.44)
+                for sv in self.stormViews { sv.updateAudioEnergy(fallbackEnergy) }
             }
             if lineChanged && visible {
                 for p in self.prismViews {
