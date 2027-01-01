@@ -18,37 +18,37 @@ enum ThunderSensitivity: String, CaseIterable {
 
     var bassMult: Float {
         switch self {
-        case .subtle:   return 1.95
-        case .balanced: return 1.58
-        case .intense:  return 1.32
+        case .subtle:   return 2.75
+        case .balanced: return 2.35
+        case .intense:  return 1.98
         }
     }
     var bassFloor: Float {
         switch self {
-        case .subtle:   return 0.052
-        case .balanced: return 0.032
-        case .intense:  return 0.020
+        case .subtle:   return 0.18
+        case .balanced: return 0.14
+        case .intense:  return 0.10
         }
     }
     var pitchMult: Float {
         switch self {
-        case .subtle:   return 1.90
-        case .balanced: return 1.54
-        case .intense:  return 1.28
+        case .subtle:   return 2.80
+        case .balanced: return 2.40
+        case .intense:  return 2.00
         }
     }
     var pitchFloor: Float {
         switch self {
-        case .subtle:   return 0.038
-        case .balanced: return 0.022
-        case .intense:  return 0.014
+        case .subtle:   return 0.14
+        case .balanced: return 0.11
+        case .intense:  return 0.08
         }
     }
     var cooldown: CFTimeInterval {
         switch self {
-        case .subtle:   return 1.60
-        case .balanced: return 0.85
-        case .intense:  return 0.48
+        case .subtle:   return 7.50
+        case .balanced: return 4.50
+        case .intense:  return 2.20
         }
     }
 }
@@ -318,15 +318,15 @@ final class AudioBeatDetector: NSObject {
             }
         }
 
-        // 1. Regular punchy beats -> 3D camera shake + ocean shockwave ripple!
-        let dropThreshold = max(avgEnergy * 1.34, 0.022)
-        if combinedRMS > dropThreshold && (now - lastBeatTime) > 0.13 {
+        // 1. Punchy beats -> 3D camera shake + ocean shockwave ripple (calm on soft passages!)
+        let dropThreshold = max(avgEnergy * 1.56, 0.048)
+        if combinedRMS > dropThreshold && (now - lastBeatTime) > 0.24 {
             lastBeatTime = now
-            let spikeRatio = (combinedRMS - avgEnergy) / max(avgEnergy, 0.012)
-            let loudnessScale = min(max((combinedRMS - 0.016) / 0.10, 0.0), 1.0)
-            let raw = min(max(spikeRatio * 0.72 * loudnessScale, 0.0), 1.0)
-            let intensity = CGFloat(min(1.0, pow(raw, 1.20) * 1.18))
-            if intensity >= 0.10 {
+            let spikeRatio = (combinedRMS - avgEnergy) / max(avgEnergy, 0.025)
+            let loudnessScale = min(max((combinedRMS - 0.040) / 0.16, 0.0), 1.0)
+            let raw = min(max(spikeRatio * 0.58 * loudnessScale, 0.0), 1.0)
+            let intensity = CGFloat(min(1.0, pow(raw, 1.45)))
+            if intensity >= 0.14 {
                 beatsFiredCount += 1
                 if beatsFiredCount <= 5 || beatsFiredCount % 30 == 0 {
                     writeAudioLog(String(format: "BEAT #%d intensity=%.2f bass=%.4f hiPitch=%.4f", beatsFiredCount, intensity, bassRMS, highPitchRMS))
@@ -337,7 +337,7 @@ final class AudioBeatDetector: NSObject {
             }
         }
 
-        // 2. Selective Thunderstruck Lightning -> ONLY on heavy bass drops OR high-pitch surges!
+        // 2. Selective Thunderstruck Lightning -> ONLY on big climactic bass drops OR soaring high-pitch peaks!
         let sens = sensitivity
         let heavyBassDrop = bassRMS > max(avgBass * sens.bassMult, sens.bassFloor)
         let highPitchSurge = highPitchRMS > max(avgHighPitch * sens.pitchMult, sens.pitchFloor)
