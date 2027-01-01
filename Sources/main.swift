@@ -18,37 +18,44 @@ enum ThunderSensitivity: String, CaseIterable {
 
     var bassMult: Float {
         switch self {
-        case .subtle:   return 2.75
-        case .balanced: return 2.35
-        case .intense:  return 1.98
+        case .subtle:   return 3.10
+        case .balanced: return 2.65
+        case .intense:  return 2.25
         }
     }
     var bassFloor: Float {
         switch self {
-        case .subtle:   return 0.18
-        case .balanced: return 0.14
-        case .intense:  return 0.10
+        case .subtle:   return 0.25
+        case .balanced: return 0.21
+        case .intense:  return 0.16
         }
     }
     var pitchMult: Float {
         switch self {
-        case .subtle:   return 2.80
-        case .balanced: return 2.40
-        case .intense:  return 2.00
+        case .subtle:   return 3.25
+        case .balanced: return 2.85
+        case .intense:  return 2.35
         }
     }
     var pitchFloor: Float {
         switch self {
-        case .subtle:   return 0.14
-        case .balanced: return 0.11
-        case .intense:  return 0.08
+        case .subtle:   return 0.24
+        case .balanced: return 0.20
+        case .intense:  return 0.15
+        }
+    }
+    var minSongEnergy: Float {
+        switch self {
+        case .subtle:   return 0.075
+        case .balanced: return 0.055
+        case .intense:  return 0.038
         }
     }
     var cooldown: CFTimeInterval {
         switch self {
-        case .subtle:   return 7.50
-        case .balanced: return 4.50
-        case .intense:  return 2.20
+        case .subtle:   return 9.00
+        case .balanced: return 6.00
+        case .intense:  return 3.20
         }
     }
 }
@@ -373,10 +380,11 @@ final class AudioBeatDetector: NSObject {
             }
         }
 
-        // 2. Selective Thunderstruck Lightning -> ONLY on big climactic bass drops OR soaring high-pitch peaks!
+        // 2. Selective Thunderstruck Lightning -> ONLY during loud/heavy sections on genuine massive bass drops or soaring vocal/lead climaxes!
         let sens = sensitivity
-        let heavyBassDrop = bassRMS > max(avgBass * sens.bassMult, sens.bassFloor)
-        let highPitchSurge = highPitchRMS > max(avgHighPitch * sens.pitchMult, sens.pitchFloor)
+        let songIsHeavyEnough = avgEnergy >= sens.minSongEnergy && combinedRMS >= sens.minSongEnergy * 2.2
+        let heavyBassDrop = songIsHeavyEnough && bassRMS > max(avgBass * sens.bassMult, sens.bassFloor)
+        let highPitchSurge = songIsHeavyEnough && highPitchRMS > max(avgHighPitch * sens.pitchMult, sens.pitchFloor)
         if (heavyBassDrop || highPitchSurge) && (now - lastThunderTime) > sens.cooldown {
             lastThunderTime = now
             let peakStrength: CGFloat = heavyBassDrop ? 1.0 : 0.88
