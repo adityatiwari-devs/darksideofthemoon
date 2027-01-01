@@ -663,9 +663,9 @@ function updateLyricOrbit(nowMs, dt) {
     // Keep safe clearance from camera lens during foreground looms
     _toCamDir.subVectors(_targetLyricPos, cam.position);
     const dCam = _toCamDir.length();
-    if (dCam < 5.3 && dCam > 0.001) {
+    if (dCam < 7.2 && dCam > 0.001) {
       _toCamDir.divideScalar(dCam);
-      _targetLyricPos.copy(cam.position).addScaledVector(_toCamDir, 5.3);
+      _targetLyricPos.copy(cam.position).addScaledVector(_toCamDir, 7.2);
     }
 
     // Camera glides smoothly in slow cold parallax tracking the surprise spawn
@@ -690,13 +690,52 @@ function updateLyricOrbit(nowMs, dt) {
   } else {
     _lyricPos.lerp(_targetLyricPos, Math.min(1.0, dt * 4.2));
   }
-  lyricMesh.position.copy(_lyricPos);
 
   if (!intro) {
     _desiredLook.set(_lyricPos.x * 0.22, 1.52 + (_lyricPos.y - 1.52) * 0.26, _lyricPos.z * 0.22);
     _camLookTarget.lerp(_desiredLook, Math.min(1.0, dt * 2.0));
     cam.lookAt(_camLookTarget);
   }
+  cam.updateMatrixWorld(true);
+
+  // ---- Frustum Safe-Zone Clamp: guarantees lyrics NEVER leave the screen or clip notch/Dock! ----
+  {
+    const dFromCam = _lyricPos.distanceTo(cam.position);
+    const safeDist = Math.max(7.2, Math.min(17.5, dFromCam));
+    if (dFromCam > 0.001 && Math.abs(safeDist - dFromCam) > 0.01) {
+      _toCamDir.subVectors(_lyricPos, cam.position).divideScalar(dFromCam);
+      _lyricPos.copy(cam.position).addScaledVector(_toCamDir, safeDist);
+    }
+
+    // Compute exact projected half-size of the 5.8 x 2.1 ribbon at current camera distance
+    const tanHalfFov = Math.tan(T.MathUtils.degToRad(cam.fov * 0.5));
+    const halfH_ndc = Math.min(0.42, 1.15 / (safeDist * tanHalfFov));
+    const halfW_ndc = Math.min(0.54, 3.05 / (safeDist * tanHalfFov * Math.max(cam.aspect, 0.5)));
+
+    const maxX = Math.max(0.08, 0.90 - halfW_ndc);
+    const maxY = Math.max(0.08, 0.80 - halfH_ndc); // Clears top menu bar & MacBook notch
+    const minY = Math.min(-0.05, -0.62 + halfH_ndc); // Clears bottom Dock & Spotify pill
+
+    _tmpV.copy(_lyricPos).project(cam);
+    const clampedX = Math.max(-maxX, Math.min(maxX, _tmpV.x));
+    const clampedY = Math.max(minY, Math.min(maxY, _tmpV.y));
+
+    if (_tmpV.z > 0.99 || _tmpV.z < -0.99 || clampedX !== _tmpV.x || clampedY !== _tmpV.y) {
+      _tmpV.x = clampedX;
+      _tmpV.y = clampedY;
+      _tmpV.z = Math.max(0.1, Math.min(0.95, _tmpV.z));
+      _tmpV.unproject(cam);
+      _toCamDir.subVectors(_tmpV, cam.position).normalize();
+      _lyricPos.copy(cam.position).addScaledVector(_toCamDir, safeDist);
+      _lyricPos.y = Math.max(0.95, Math.min(4.2, _lyricPos.y));
+      // Keep anchorPos inside screen & gently reverse drift if it touched an edge
+      if (cineShot.motionKind !== 'orbit') {
+        cineShot.anchorPos.copy(_lyricPos);
+        cineShot.driftVel.multiplyScalar(-0.65);
+      }
+    }
+  }
+  lyricMesh.position.copy(_lyricPos);
 
   // Orient the curved Liquid Glass ribbon toward the camera with cold cinematic tilt
   const az = lyricState.orbitPhase;
