@@ -185,12 +185,12 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
 
-        // 2. Selective Thunderstruck Lightning -> ONLY on genuine heavy bass drops OR soaring high-pitch peaks!
-        let heavyBassDrop = bassRMS > max(avgBass * 2.15, 0.066)
-        let highPitchSurge = highPitchRMS > max(avgHighPitch * 2.05, 0.046)
-        if (heavyBassDrop || highPitchSurge) && (now - lastThunderTime) > 1.35 {
+        // 2. Selective Thunderstruck Lightning -> on genuine heavy bass drops OR soaring high-pitch peaks!
+        let heavyBassDrop = bassRMS > max(avgBass * 1.62, 0.036)
+        let highPitchSurge = highPitchRMS > max(avgHighPitch * 1.58, 0.024)
+        if (heavyBassDrop || highPitchSurge) && (now - lastThunderTime) > 0.85 {
             lastThunderTime = now
-            let peakStrength: CGFloat = heavyBassDrop ? 1.0 : 0.85
+            let peakStrength: CGFloat = heavyBassDrop ? 1.0 : 0.88
             writeAudioLog(String(format: "THUNDERSTRUCK (%@) bass=%.4f/avg=%.4f hiPitch=%.4f/avg=%.4f",
                                  heavyBassDrop ? "HEAVY_DROP" : "HIGH_PITCH", bassRMS, avgBass, highPitchRMS, avgHighPitch))
             DispatchQueue.main.async { [weak self] in
@@ -1285,9 +1285,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 for p in self.prismViews {
                     p.pulseBeams(intensity: isFast ? 0.90 : 0.25)
                 }
-                // Never fire lightning on normal line changes; only subtle shake fallback on fast lines if live audio isn't granted
+                // Fallback when live audio permission isn't enabled yet: NEVER on normal lines,
+                // only fire a thunderstruck on rapid high-energy bursts (with >= 3.2s cooldown)!
                 if isFast && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
-                    self.triggerBeatShake(intensity: 0.45)
+                    self.triggerBeatShake(intensity: 0.72)
+                    let nowT = CACurrentMediaTime()
+                    if (nowT - self.lastFallbackThunderTime) > 3.2 {
+                        self.lastFallbackThunderTime = nowT
+                        for sv in self.stormViews { sv.triggerLightning() }
+                    }
                 }
             }
         }
@@ -1578,6 +1584,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !(isPaused || isDesktopCovered) { activePlayer?.play() }
         updateMenuStates()
     }
+
+    private var lastFallbackThunderTime: CFTimeInterval = 0
 
     private func registerSystemObservers() {
         NotificationCenter.default.addObserver(
