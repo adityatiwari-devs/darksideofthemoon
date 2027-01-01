@@ -97,7 +97,7 @@ function emitShockwave(strength) {
   shockCursor = (shockCursor + 1) % SHOCK_SLOTS;
 }
 
-const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1024,textureHeight:680,clipBias:.003,shader:{
+const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,textureHeight:1024,clipBias:.003,shader:{
  uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},t:{value:0},f:{value:0},amt:{value:.6},gust:{value:0},uShock:{value:shockRings}},
  vertexShader:'uniform mat4 textureMatrix;varying vec4 r;varying vec3 w;void main(){r=textureMatrix*vec4(position,1.);w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}',
  fragmentShader:`uniform sampler2D tDiffuse;uniform float t,f,amt,gust;uniform vec3 uShock[3];varying vec4 r;varying vec3 w;
@@ -295,8 +295,8 @@ function storm(now){const dt=Math.min(.05,(now-last)/1000);last=now;
 // ============================================================================
 
 // Fixed Retina-sharp offscreen canvases for whole-word sharp mask & rounded bevel height-field
-const LYRIC_TEX_W = 1024;
-const LYRIC_TEX_H = 384;
+const LYRIC_TEX_W = 1408;
+const LYRIC_TEX_H = 512;
 const sharpCanvas = document.createElement('canvas');
 const heightCanvas = document.createElement('canvas');
 sharpCanvas.width = LYRIC_TEX_W;  sharpCanvas.height = LYRIC_TEX_H;
@@ -843,10 +843,10 @@ function layoutPhraseWords(words) {
   const fullText = words.map(w => w.text).join(' ');
   const hindi = isDevanagari(fullText);
 
-  // Bold rounded typography centered cleanly inside the 3D curved glass ribbon (1024 x 384)
-  const padX = 70;
-  const safeBoxH = ch - 72;
-  let fontSize = words.length > 10 ? 62 : 76;
+  // Bold rounded typography centered cleanly inside the 3D curved glass ribbon (1408 x 512)
+  const padX = 96;
+  const safeBoxH = ch - 96;
+  let fontSize = words.length > 10 ? 84 : 102;
 
   const makeFontSpec = (sz) => hindi
     ? `700 ${sz}px "Kohinoor Devanagari", "Devanagari Sangam MN", "Noto Sans Devanagari", ui-rounded, sans-serif`
@@ -882,7 +882,7 @@ function layoutPhraseWords(words) {
 
   if (totalH > safeBoxH * 0.92) {
     const shrink = Math.max(0.56, (safeBoxH * 0.90) / totalH);
-    fontSize = Math.max(36, Math.round(fontSize * shrink));
+    fontSize = Math.max(48, Math.round(fontSize * shrink));
     wrapped = wrapLines(fontSize);
     lineHeight = Math.round(fontSize * (hindi ? 1.32 : 1.14));
     totalH = wrapped.lines.length * lineHeight;
@@ -928,12 +928,12 @@ function renderLyricsCanvases(nowPerf) {
     return;
   }
 
-  // Smoothly advance song position between Swift polls so word arrivals are buttery smooth!
-  const elapsedSincePoll = lyricState.isPlaying ? Math.min(Math.max((nowPerf - lyricState.lastUpdatePerf) / 1000, 0), 1.35) : 0;
+  // Smoothly advance song position between Swift 0.25s polls so word arrivals are buttery 60 FPS!
+  const elapsedSincePoll = lyricState.isPlaying ? Math.min(Math.max((nowPerf - lyricState.lastUpdatePerf) / 1000, 0), 0.6) : 0;
   const songNow = lyricState.songPos + elapsedSincePoll;
 
-  // Dirty-check signature: skip expensive CPU shadowBlur redraw & 2x GPU texture uploads when all words are settled!
-  const qFade = Math.round(lyricState.fadeAlpha * 40);
+  // Dirty-check signature: skip redraw & GPU texture upload when all words & fade are identical
+  const qFade = Math.round(lyricState.fadeAlpha * 60);
   let sig = lyricState.phraseId + ':' + qFade + ':';
   for (let li = 0; li < lyricState.lines.length; li++) {
     const words = lyricState.lines[li].words;
@@ -941,17 +941,18 @@ function renderLyricsCanvases(nowPerf) {
       const dt = songNow - words[wi].startTime;
       if (dt < 0) sig += '0,';
       else if (dt >= 0.22) sig += 'S,';
-      else sig += Math.round((dt / 0.21) * 16) + ',';
+      else sig += Math.round((dt / 0.21) * 20) + ',';
     }
   }
   if (sig === lyricState.lastCanvasSig) {
-    return; // 100% identical frame — zero CPU blur and zero GPU texture upload!
+    return;
   }
   lyricState.lastCanvasSig = sig;
 
   sharpCtx.clearRect(0, 0, cw, ch);
   heightCtx.clearRect(0, 0, cw, ch);
 
+  const dpr = R.getPixelRatio();
   sharpCtx.save();
   sharpCtx.font = lyricState.fontSpec;
   sharpCtx.textBaseline = 'alphabetic';
@@ -972,7 +973,7 @@ function renderLyricsCanvases(nowPerf) {
       const ease = 1.0 - Math.pow(1.0 - u, 3.0);
       const alpha = ease * lyricState.fadeAlpha;
       const scale = 0.85 + 0.15 * ease;
-      const arrivalBlur = (1.0 - ease) * 12.0;
+      const arrivalBlur = (1.0 - ease) * 14.0 * dpr;
 
       // 1. Sharp text mask (uses WebKit-native shadowBlur during arrival to sharpen cleanly into focus!)
       sharpCtx.save();
@@ -991,13 +992,13 @@ function renderLyricsCanvases(nowPerf) {
       sharpCtx.fillText(w.text, w.x - w.cx, w.y - w.cy);
       sharpCtx.restore();
 
-      // 2. Smooth rounded bevel height-field mask (lightweight WebKit-native shadowBlur!)
+      // 2. Smooth rounded bevel height-field mask (full Retina Apple Liquid Glass thickness!)
       heightCtx.save();
       heightCtx.globalAlpha = alpha;
       heightCtx.translate(w.cx, w.cy);
       heightCtx.scale(scale, scale);
       heightCtx.shadowColor = '#ffffff';
-      heightCtx.shadowBlur = 11.0 + arrivalBlur * 0.45;
+      heightCtx.shadowBlur = (11.0 * dpr) + arrivalBlur * 0.5;
       heightCtx.fillStyle = '#ffffff';
       heightCtx.fillText(w.text, w.x - w.cx, w.y - w.cy);
       heightCtx.restore();
@@ -1475,7 +1476,7 @@ function renderFrame(now) {
   // Smooth phrase fade-in / fade-out before the next phrase or when music pauses
   let targetFade = 0.0;
   if (lyricState.enabled && lyricState.visible && lyricState.lines.length > 0) {
-    const songNow = lyricState.songPos + (lyricState.isPlaying ? Math.min(Math.max((now - lyricState.lastUpdatePerf) / 1000, 0), 1.1) : 0);
+    const songNow = lyricState.songPos + (lyricState.isPlaying ? Math.min(Math.max((now - lyricState.lastUpdatePerf) / 1000, 0), 0.6) : 0);
     const timeToEnd = lyricState.lineEnd > 0 ? (lyricState.lineEnd - songNow) : 99.0;
     if (timeToEnd < 0.26) {
       targetFade = Math.max(0.0, timeToEnd / 0.26);

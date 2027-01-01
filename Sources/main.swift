@@ -964,8 +964,8 @@ final class MusicLyricsEngine {
                     DispatchQueue.main.async { self.onPhraseUpdate?(json, trackInfo, true) }
                 }
             }
-            // Playing smoothly: poll every 0.85s (JS smoothly interpolates exact word timing between polls!)
-            self.scheduleNextPoll(after: 0.85)
+            // Playing smoothly: poll at crisp 0.25s via fast in-process NSAppleScript (paused to 0% when desktop is covered!)
+            self.scheduleNextPoll(after: 0.25)
         }
     }
 
@@ -973,27 +973,47 @@ final class MusicLyricsEngine {
     private var compiledScripts: [String: NSAppleScript] = [:]
 
     private func queryApp(name: String, label: String) -> NowPlayingTrack? {
-        let out: String? = scriptQueue.sync {
+        let src = """
+        tell application "\(name)"
+            if player state is playing then
+                return (name of current track) & "|||" & (artist of current track) & "|||" & (player position as string)
+            end if
+        end tell
+        """
+        var hadError = false
+        var out: String? = scriptQueue.sync {
             let script: NSAppleScript
             if let cached = compiledScripts[name] {
                 script = cached
             } else {
-                let src = """
-                tell application "\(name)"
-                    if player state is playing then
-                        return (name of current track) & "|||" & (artist of current track) & "|||" & (player position as string)
-                    end if
-                end tell
-                """
-                guard let created = NSAppleScript(source: src) else { return nil }
+                guard let created = NSAppleScript(source: src) else { hadError = true; return nil }
                 created.compileAndReturnError(nil)
                 compiledScripts[name] = created
                 script = created
             }
             var err: NSDictionary?
             let res = script.executeAndReturnError(&err)
-            guard err == nil else { return nil }
+            if err != nil {
+                hadError = true
+                return nil
+            }
             return res.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // Fallback to /usr/bin/osascript if in-process NSAppleScript ever encounters a TCC/OSA error
+        if hadError {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", src]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = Pipe()
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0 {
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
         }
         guard let str = out, !str.isEmpty else { return nil }
         let parts = str.components(separatedBy: "|||")
