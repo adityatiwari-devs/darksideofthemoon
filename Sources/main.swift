@@ -40,6 +40,7 @@ enum NeonTheme: String, CaseIterable {
 
 final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
     var onBeatDrop: ((_ intensity: CGFloat) -> Void)?
+    var onThunderPeak: ((_ intensity: CGFloat) -> Void)?
 
     private var stream: SCStream?
     private let audioQueue = DispatchQueue(label: "com.livevideowallpaper.audio", qos: .userInteractive)
@@ -47,8 +48,13 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
     private(set) var hasLiveAudio = false
 
     private var lowPassState: Float = 0
+    private var midPassState: Float = 0
+    private var highPassLPState: Float = 0
     private var avgEnergy: Float = 0.002
+    private var avgBass: Float = 0.002
+    private var avgHighPitch: Float = 0.002
     private var lastBeatTime: CFTimeInterval = 0
+    private var lastThunderTime: CFTimeInterval = 0
 
     private var beatsFiredCount = 0
 
@@ -124,47 +130,71 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
             UnsafeBufferPointer(start: $0, count: floatCount)
         }
 
-        // Dual-band detector: sub-bass thuds (~160 Hz) + snappy punchy kicks/high-beats (~200-700 Hz)
+        // Tri-band detector:
+        // 1. Sub-bass heavy drops (~160 Hz)
+        // 2. Mid-kick punch (~200-700 Hz)
+        // 3. High-pitch surges (> 1.5 kHz: soaring vocals, high guitar/synth peaks!)
         let bassAlpha: Float = 0.022
         let midAlpha: Float = 0.095
+        let hiCutAlpha: Float = 0.18
         var bassSumSq: Float = 0
         var punchSumSq: Float = 0
+        var highSumSq: Float = 0
         var count = 0
-        var midState: Float = lowPassState
         for i in stride(from: 0, to: floatCount, by: 2) {
             let s = samples[i]
             lowPassState += bassAlpha * (s - lowPassState)
-            midState += midAlpha * (s - midState)
-            let punch = midState - lowPassState
+            midPassState += midAlpha * (s - midPassState)
+            highPassLPState += hiCutAlpha * (s - highPassLPState)
+            let punch = midPassState - lowPassState
+            let highPitch = s - highPassLPState
             bassSumSq += lowPassState * lowPassState
             punchSumSq += punch * punch
+            highSumSq += highPitch * highPitch
             count += 1
         }
         guard count > 0 else { return }
 
         let bassRMS = sqrt(bassSumSq / Float(count))
         let punchRMS = sqrt(punchSumSq / Float(count))
+        let highPitchRMS = sqrt(highSumSq / Float(count))
         let combinedRMS = bassRMS * 1.15 + punchRMS * 0.58
-        avgEnergy = avgEnergy * 0.94 + combinedRMS * 0.06
 
-        // Ignore genuinely quiet passages; fire intensely and more frequently on punchy beats & heavy thuds
+        avgEnergy = avgEnergy * 0.94 + combinedRMS * 0.06
+        avgBass = avgBass * 0.96 + bassRMS * 0.04
+        avgHighPitch = avgHighPitch * 0.95 + highPitchRMS * 0.05
+
         let now = CACurrentMediaTime()
+
+        // 1. Regular punchy beats -> 3D camera shake ONLY (never lightning!)
         let dropThreshold = max(avgEnergy * 1.34, 0.024)
         if combinedRMS > dropThreshold && (now - lastBeatTime) > 0.13 {
             lastBeatTime = now
             let spikeRatio = (combinedRMS - avgEnergy) / max(avgEnergy, 0.012)
             let loudnessScale = min(max((combinedRMS - 0.018) / 0.10, 0.0), 1.0)
             let raw = min(max(spikeRatio * 0.72 * loudnessScale, 0.0), 1.0)
-            // Snappier curve: high beats register frequently and heavy bass drops slam hard
             let intensity = CGFloat(min(1.0, pow(raw, 1.20) * 1.18))
             if intensity >= 0.10 {
                 beatsFiredCount += 1
-                if beatsFiredCount <= 5 || beatsFiredCount % 25 == 0 {
-                    writeAudioLog(String(format: "BEAT #%d intensity=%.2f bassRMS=%.4f combined=%.4f", beatsFiredCount, intensity, bassRMS, combinedRMS))
+                if beatsFiredCount <= 5 || beatsFiredCount % 30 == 0 {
+                    writeAudioLog(String(format: "BEAT #%d intensity=%.2f bass=%.4f hiPitch=%.4f", beatsFiredCount, intensity, bassRMS, highPitchRMS))
                 }
                 DispatchQueue.main.async { [weak self] in
                     self?.onBeatDrop?(intensity)
                 }
+            }
+        }
+
+        // 2. Selective Thunderstruck Lightning -> ONLY on genuine heavy bass drops OR soaring high-pitch peaks!
+        let heavyBassDrop = bassRMS > max(avgBass * 2.15, 0.066)
+        let highPitchSurge = highPitchRMS > max(avgHighPitch * 2.05, 0.046)
+        if (heavyBassDrop || highPitchSurge) && (now - lastThunderTime) > 1.35 {
+            lastThunderTime = now
+            let peakStrength: CGFloat = heavyBassDrop ? 1.0 : 0.85
+            writeAudioLog(String(format: "THUNDERSTRUCK (%@) bass=%.4f/avg=%.4f hiPitch=%.4f/avg=%.4f",
+                                 heavyBassDrop ? "HEAVY_DROP" : "HIGH_PITCH", bassRMS, avgBass, highPitchRMS, avgHighPitch))
+            DispatchQueue.main.async { [weak self] in
+                self?.onThunderPeak?(peakStrength)
             }
         }
     }
@@ -1206,6 +1236,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         beatDetector.onBeatDrop = { [weak self] intensity in
             self?.triggerBeatShake(intensity: intensity)
         }
+        beatDetector.onThunderPeak = { [weak self] intensity in
+            guard let self = self, !self.isPaused else { return }
+            self.triggerBeatShake(intensity: intensity)
+            for sv in self.stormViews {
+                sv.triggerLightning()
+            }
+        }
         if beatShakeEnabled {
             beatDetector.start()
         }
@@ -1248,10 +1285,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 for p in self.prismViews {
                     p.pulseBeams(intensity: isFast ? 0.90 : 0.25)
                 }
-                if self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
-                    // Fallback when System Audio capture isn't granted yet: fire dramatic thunderstruck on fast hits
-                    // and punchy accent shakes on phrase transitions so the storm stays alive!
-                    self.triggerBeatShake(intensity: isFast ? 0.85 : 0.42)
+                // Never fire lightning on normal line changes; only subtle shake fallback on fast lines if live audio isn't granted
+                if isFast && self.beatShakeEnabled && !self.beatDetector.hasLiveAudio {
+                    self.triggerBeatShake(intensity: 0.45)
                 }
             }
         }
