@@ -20,6 +20,8 @@ fi
 swiftc -O \
   -framework Cocoa \
   -framework AVFoundation \
+  -framework CoreAudio \
+  -framework AudioToolbox \
   -framework QuartzCore \
   -framework CoreGraphics \
   -framework CoreMedia \

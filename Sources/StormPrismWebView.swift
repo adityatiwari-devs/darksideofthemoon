@@ -124,6 +124,14 @@ final class StormPrismWebView: NSView, WKNavigationDelegate {
         runJS(String(format: "window.updateAudioEnergy && window.updateAudioEnergy(%.3f);", clamped))
     }
 
+    func setStormMood(_ mood: String) {
+        runJS("window.setStormMood && window.setStormMood('\(mood)');")
+    }
+
+    func setStormSound(_ enabled: Bool) {
+        runJS("window.setStormSound && window.setStormSound(\(enabled ? "true" : "false"));")
+    }
+
     func updateLyrics(jsonPayload: String) {
         runJS("window.updateLyricState && window.updateLyricState(\(jsonPayload));")
     }

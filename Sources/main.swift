@@ -1,5 +1,7 @@
 import Cocoa
 import AVFoundation
+import CoreAudio
+import AudioToolbox
 import CoreGraphics
 import CoreMedia
 import CryptoKit
@@ -8,6 +10,62 @@ import SceneKit
 import ScreenCaptureKit
 import WebKit
 import UniformTypeIdentifiers
+
+enum ThunderSensitivity: String, CaseIterable {
+    case subtle = "Subtle"
+    case balanced = "Balanced"
+    case intense = "Intense"
+
+    var bassMult: Float {
+        switch self {
+        case .subtle:   return 1.95
+        case .balanced: return 1.58
+        case .intense:  return 1.32
+        }
+    }
+    var bassFloor: Float {
+        switch self {
+        case .subtle:   return 0.052
+        case .balanced: return 0.032
+        case .intense:  return 0.020
+        }
+    }
+    var pitchMult: Float {
+        switch self {
+        case .subtle:   return 1.90
+        case .balanced: return 1.54
+        case .intense:  return 1.28
+        }
+    }
+    var pitchFloor: Float {
+        switch self {
+        case .subtle:   return 0.038
+        case .balanced: return 0.022
+        case .intense:  return 0.014
+        }
+    }
+    var cooldown: CFTimeInterval {
+        switch self {
+        case .subtle:   return 1.60
+        case .balanced: return 0.85
+        case .intense:  return 0.48
+        }
+    }
+}
+
+enum StormMood: String, CaseIterable {
+    case auto = "Auto (Audio-Reactive)"
+    case calm = "Calm Drizzle"
+    case heavy = "Heavy Thunderstorm"
+
+    var jsValue: String {
+        switch self {
+        case .auto:  return "auto"
+        case .calm:  return "calm"
+        case .heavy: return "heavy"
+        }
+    }
+}
 
 // MARK: - Neon Theme Palette
 
@@ -36,15 +94,20 @@ enum NeonTheme: String, CaseIterable {
     }
 }
 
-// MARK: - Real-Time System Audio Beat-Drop Detector (ScreenCaptureKit Audio)
+// MARK: - Real-Time Audio-Only System Tap Detector (CoreAudio Process Tap — NO Screen Recording Required!)
 
-final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
+final class AudioBeatDetector: NSObject {
     var onBeatDrop: ((_ intensity: CGFloat) -> Void)?
     var onThunderPeak: ((_ intensity: CGFloat) -> Void)?
     var onEnergyUpdate: ((_ energy: CGFloat) -> Void)?
+    var onStatusChange: ((_ active: Bool, _ detail: String) -> Void)?
 
-    private var stream: SCStream?
-    private let audioQueue = DispatchQueue(label: "com.livevideowallpaper.audio", qos: .userInteractive)
+    var sensitivity: ThunderSensitivity = .balanced
+
+    private var tapID: AudioObjectID = kAudioObjectUnknown
+    private var aggregateDeviceID: AudioObjectID = kAudioObjectUnknown
+    private var ioProcID: AudioDeviceIOProcID?
+    private let audioQueue = DispatchQueue(label: "com.livevideowallpaper.coreaudio", qos: .userInteractive)
     private var isRunning = false
     private(set) var hasLiveAudio = false
 
@@ -57,82 +120,152 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
     private var lastBeatTime: CFTimeInterval = 0
     private var lastThunderTime: CFTimeInterval = 0
     private var lastEnergyEmitTime: CFTimeInterval = 0
-
     private var beatsFiredCount = 0
+    private var receivedNonZeroAudio = false
 
     private func writeAudioLog(_ msg: String) {
         let line = "\(Date()): \(msg)\n"
         try? line.data(using: .utf8)?.write(to: URL(fileURLWithPath: "/tmp/livevideowallpaper_audio.log"))
     }
 
+    private func notifyStatus(_ active: Bool, _ detail: String) {
+        hasLiveAudio = active
+        DispatchQueue.main.async { [weak self] in
+            self?.onStatusChange?(active, detail)
+        }
+    }
+
     func start(allowPrompt: Bool = false) {
         guard !isRunning else { return }
-        let preflight = CGPreflightScreenCaptureAccess()
-        // Never trigger the macOS Screen Recording popup unless the user explicitly requested it
-        if !allowPrompt && !preflight {
-            hasLiveAudio = false
-            writeAudioLog("AudioBeatDetector paused: CGPreflightScreenCaptureAccess=false (click 'Enable Live Bass Audio...' in menu bar)")
+        guard #available(macOS 14.2, *) else {
+            writeAudioLog("CoreAudio Process Tap requires macOS 14.2+")
+            notifyStatus(false, "Requires macOS 14.2+")
             return
         }
+
         isRunning = true
-        Task {
-            do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                guard let display = content.displays.first else {
-                    self.isRunning = false
-                    self.writeAudioLog("AudioBeatDetector error: no display found")
-                    return
-                }
-
-                let filter = SCContentFilter(display: display, excludingWindows: [])
-                let config = SCStreamConfiguration()
-                config.capturesAudio = true
-                config.excludesCurrentProcessAudio = true
-                config.sampleRate = 48000
-                config.channelCount = 2
-                config.width = 2
-                config.height = 2
-                config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
-
-                let s = SCStream(filter: filter, configuration: config, delegate: self)
-                try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
-                try await s.startCapture()
-                self.stream = s
-                self.hasLiveAudio = true
-                self.writeAudioLog("AudioBeatDetector ACTIVE (ScreenCaptureKit live audio capturing!)")
-            } catch {
-                self.hasLiveAudio = false
-                self.isRunning = false
-                self.writeAudioLog("AudioBeatDetector failed: \(error.localizedDescription)")
-            }
+        receivedNonZeroAudio = false
+        audioQueue.async { [weak self] in
+            self?.startCoreAudioTap()
         }
+    }
+
+    @available(macOS 14.2, *)
+    private func startCoreAudioTap() {
+        // 1. Create global stereo audio-only tap (unmuted, private — NEVER asks for Screen Recording!)
+        let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        tapDesc.name = "LiveVideoWallpaper Audio Tap"
+        tapDesc.muteBehavior = .unmuted
+        tapDesc.isPrivate = true
+
+        var newTapID: AudioObjectID = kAudioObjectUnknown
+        let tapStatus = AudioHardwareCreateProcessTap(tapDesc, &newTapID)
+        guard tapStatus == noErr, newTapID != kAudioObjectUnknown else {
+            isRunning = false
+            writeAudioLog("AudioHardwareCreateProcessTap failed: OSStatus=\(tapStatus)")
+            notifyStatus(false, "Permission needed (Audio-Only)")
+            return
+        }
+        self.tapID = newTapID
+
+        // 2. Read the tap's UID string to attach it to a private aggregate device
+        var tapUIDAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyUID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var tapUIDCF: Unmanaged<CFString>?
+        var uidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let uidStatus = AudioObjectGetPropertyData(newTapID, &tapUIDAddr, 0, nil, &uidSize, &tapUIDCF)
+        guard uidStatus == noErr, let tapUID = tapUIDCF?.takeRetainedValue() as String? else {
+            writeAudioLog("Failed reading tap UID: OSStatus=\(uidStatus)")
+            stop()
+            notifyStatus(false, "Tap UID error")
+            return
+        }
+
+        // 3. Create a private, hidden aggregate device hosting ONLY our audio tap
+        let aggUID = "com.livevideowallpaper.tap.\(UUID().uuidString)"
+        let aggDict: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "LiveVideoWallpaper Tap Device",
+            kAudioAggregateDeviceUIDKey: aggUID,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceTapListKey: [
+                [
+                    kAudioSubTapUIDKey: tapUID,
+                    kAudioSubTapDriftCompensationKey: true
+                ]
+            ]
+        ]
+
+        var aggID: AudioObjectID = kAudioObjectUnknown
+        let aggStatus = AudioHardwareCreateAggregateDevice(aggDict as CFDictionary, &aggID)
+        guard aggStatus == noErr, aggID != kAudioObjectUnknown else {
+            writeAudioLog("AudioHardwareCreateAggregateDevice failed: OSStatus=\(aggStatus)")
+            stop()
+            notifyStatus(false, "Aggregate device error")
+            return
+        }
+        self.aggregateDeviceID = aggID
+
+        // 4. Attach real-time IOProc block & start streaming system audio samples!
+        var procID: AudioDeviceIOProcID?
+        let ioStatus = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, audioQueue) { [weak self] _, inInputData, _, _, _ in
+            self?.processAudioBufferList(inInputData)
+        }
+        guard ioStatus == noErr, let validProcID = procID else {
+            writeAudioLog("AudioDeviceCreateIOProcIDWithBlock failed: OSStatus=\(ioStatus)")
+            stop()
+            notifyStatus(false, "IOProc attach error")
+            return
+        }
+        self.ioProcID = validProcID
+
+        let startStatus = AudioDeviceStart(aggID, validProcID)
+        guard startStatus == noErr else {
+            writeAudioLog("AudioDeviceStart failed: OSStatus=\(startStatus)")
+            stop()
+            notifyStatus(false, "Audio start failed")
+            return
+        }
+
+        writeAudioLog("CoreAudio Process Tap ACTIVE (audio-only, zero Screen Recording required!)")
+        notifyStatus(true, "Active ✓ (Audio-Only Tap)")
     }
 
     func stop() {
         isRunning = false
         hasLiveAudio = false
-        let s = stream
-        stream = nil
-        if let s = s {
-            Task { try? await s.stopCapture() }
+        let aggID = aggregateDeviceID
+        let procID = ioProcID
+        let tID = tapID
+        aggregateDeviceID = kAudioObjectUnknown
+        ioProcID = nil
+        tapID = kAudioObjectUnknown
+
+        if aggID != kAudioObjectUnknown {
+            if let procID = procID {
+                AudioDeviceStop(aggID, procID)
+                AudioDeviceDestroyIOProcID(aggID, procID)
+            }
+            AudioHardwareDestroyAggregateDevice(aggID)
+        }
+        if #available(macOS 14.2, *), tID != kAudioObjectUnknown {
+            AudioHardwareDestroyProcessTap(tID)
         }
     }
 
-    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .audio, sampleBuffer.isValid else { return }
-        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+    private func processAudioBufferList(_ listPtr: UnsafePointer<AudioBufferList>) {
+        let abl = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: listPtr))
+        guard let firstBuf = abl.first, let rawData = firstBuf.mData, firstBuf.mDataByteSize >= 4 else { return }
 
-        var length = 0
-        var dataPointer: UnsafeMutablePointer<Int8>?
-        let status = CMBlockBufferGetDataPointer(blockBuffer, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &dataPointer)
-        guard status == kCMBlockBufferNoErr, let ptr = dataPointer, length >= 4 else { return }
+        let floatCount = Int(firstBuf.mDataByteSize) / MemoryLayout<Float>.size
+        let strideStep = max(1, Int(firstBuf.mNumberChannels))
+        let samples = rawData.assumingMemoryBound(to: Float.self)
 
-        let floatCount = length / MemoryLayout<Float>.size
-        let samples = ptr.withMemoryRebound(to: Float.self, capacity: floatCount) {
-            UnsafeBufferPointer(start: $0, count: floatCount)
-        }
-
-        // Tri-band detector:
+        // Tri-band real-time analyzer:
         // 1. Sub-bass heavy drops (~160 Hz)
         // 2. Mid-kick punch (~200-700 Hz)
         // 3. High-pitch surges (> 1.5 kHz: soaring vocals, high guitar/synth peaks!)
@@ -143,7 +276,9 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
         var punchSumSq: Float = 0
         var highSumSq: Float = 0
         var count = 0
-        for i in stride(from: 0, to: floatCount, by: 2) {
+
+        var i = 0
+        while i < floatCount {
             let s = samples[i]
             lowPassState += bassAlpha * (s - lowPassState)
             midPassState += midAlpha * (s - midPassState)
@@ -154,6 +289,7 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
             punchSumSq += punch * punch
             highSumSq += highPitch * highPitch
             count += 1
+            i += strideStep
         }
         guard count > 0 else { return }
 
@@ -161,6 +297,11 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
         let punchRMS = sqrt(punchSumSq / Float(count))
         let highPitchRMS = sqrt(highSumSq / Float(count))
         let combinedRMS = bassRMS * 1.15 + punchRMS * 0.58
+
+        if !receivedNonZeroAudio && combinedRMS > 0.0005 {
+            receivedNonZeroAudio = true
+            writeAudioLog(String(format: "CoreAudio Tap receiving LIVE audio signal! rms=%.4f", combinedRMS))
+        }
 
         avgEnergy = avgEnergy * 0.94 + combinedRMS * 0.06
         avgBass = avgBass * 0.96 + bassRMS * 0.04
@@ -178,11 +319,11 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
         }
 
         // 1. Regular punchy beats -> 3D camera shake + ocean shockwave ripple!
-        let dropThreshold = max(avgEnergy * 1.34, 0.024)
+        let dropThreshold = max(avgEnergy * 1.34, 0.022)
         if combinedRMS > dropThreshold && (now - lastBeatTime) > 0.13 {
             lastBeatTime = now
             let spikeRatio = (combinedRMS - avgEnergy) / max(avgEnergy, 0.012)
-            let loudnessScale = min(max((combinedRMS - 0.018) / 0.10, 0.0), 1.0)
+            let loudnessScale = min(max((combinedRMS - 0.016) / 0.10, 0.0), 1.0)
             let raw = min(max(spikeRatio * 0.72 * loudnessScale, 0.0), 1.0)
             let intensity = CGFloat(min(1.0, pow(raw, 1.20) * 1.18))
             if intensity >= 0.10 {
@@ -196,10 +337,11 @@ final class AudioBeatDetector: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
 
-        // 2. Selective Thunderstruck Lightning -> on genuine heavy bass drops OR soaring high-pitch peaks!
-        let heavyBassDrop = bassRMS > max(avgBass * 1.62, 0.036)
-        let highPitchSurge = highPitchRMS > max(avgHighPitch * 1.58, 0.024)
-        if (heavyBassDrop || highPitchSurge) && (now - lastThunderTime) > 0.85 {
+        // 2. Selective Thunderstruck Lightning -> ONLY on heavy bass drops OR high-pitch surges!
+        let sens = sensitivity
+        let heavyBassDrop = bassRMS > max(avgBass * sens.bassMult, sens.bassFloor)
+        let highPitchSurge = highPitchRMS > max(avgHighPitch * sens.pitchMult, sens.pitchFloor)
+        if (heavyBassDrop || highPitchSurge) && (now - lastThunderTime) > sens.cooldown {
             lastThunderTime = now
             let peakStrength: CGFloat = heavyBassDrop ? 1.0 : 0.88
             writeAudioLog(String(format: "THUNDERSTRUCK (%@) bass=%.4f/avg=%.4f hiPitch=%.4f/avg=%.4f",
@@ -1160,16 +1302,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isMuted: Bool = true
     private var beatShakeEnabled: Bool = true
     private var lyricsEnabled: Bool = true
+    private var stormSoundEnabled: Bool = false
+    private var stormMood: StormMood = .auto
+    private var thunderSensitivity: ThunderSensitivity = .balanced
+    private var audioStatusText: String = "Live Audio: Starting…"
     private var neonTheme: NeonTheme = .cyan
 
     private var currentVideoItem: NSMenuItem?
+    private var audioStatusItem: NSMenuItem?
     private var stormModeMenuItem: NSMenuItem?
     private var prismModeMenuItem: NSMenuItem?
     private var videoModeMenuItem: NSMenuItem?
     private var pauseMenuItem: NSMenuItem?
     private var muteMenuItem: NSMenuItem?
+    private var stormSoundMenuItem: NSMenuItem?
     private var shakeMenuItem: NSMenuItem?
     private var lyricsMenuItem: NSMenuItem?
+    private var stormMoodMenuItems: [StormMood: NSMenuItem] = [:]
+    private var thunderSensMenuItems: [ThunderSensitivity: NSMenuItem] = [:]
     private var themeMenuItems: [NeonTheme: NSMenuItem] = [:]
     private var launchAtLoginItem: NSMenuItem?
 
@@ -1193,6 +1343,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let parsed = NeonTheme(rawValue: savedTheme) {
             neonTheme = parsed
         }
+        if let savedMood = defaults.string(forKey: "stormMood"),
+           let parsedMood = StormMood(rawValue: savedMood) {
+            stormMood = parsedMood
+        }
+        if let savedSens = defaults.string(forKey: "thunderSensitivity"),
+           let parsedSens = ThunderSensitivity(rawValue: savedSens) {
+            thunderSensitivity = parsedSens
+        }
+        beatDetector.sensitivity = thunderSensitivity
 
         if let resURL = Bundle.main.resourceURL?.appendingPathComponent("web"),
            FileManager.default.fileExists(atPath: resURL.appendingPathComponent("prism_storm.html").path) {
@@ -1259,6 +1418,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for sv in self.stormViews {
                 sv.updateAudioEnergy(energy)
             }
+        }
+        beatDetector.onStatusChange = { [weak self] active, detail in
+            guard let self = self else { return }
+            self.audioStatusText = active ? "Live Audio: \(detail)" : "Live Audio: \(detail)"
+            self.updateMenuStates()
         }
         if beatShakeEnabled {
             beatDetector.start()
@@ -1524,6 +1688,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 stormView.autoresizingMask = [.width, .height]
                 stormView.setSafeInsets(insets)
                 stormView.setLyricsEnabled(lyricsEnabled)
+                stormView.setStormMood(stormMood.jsValue)
+                stormView.setStormSound(stormSoundEnabled)
                 stormView.setPaused(isPaused || isDesktopCovered)
                 stormViews.append(stormView)
 
@@ -1697,6 +1863,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(currentItem)
         self.currentVideoItem = currentItem
 
+        let audioStatus = NSMenuItem(title: audioStatusText, action: nil, keyEquivalent: "")
+        audioStatus.isEnabled = false
+        menu.addItem(audioStatus)
+        self.audioStatusItem = audioStatus
+
         menu.addItem(NSMenuItem.separator())
 
         let stormItem = NSMenuItem(title: "Prism in the Storm (Liquid Glass Lyrics)", action: #selector(selectStormMode), keyEquivalent: "1")
@@ -1730,16 +1901,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        let shakeItem = NSMenuItem(title: "Beat-Drop Screen Shake", action: #selector(toggleShake), keyEquivalent: "r")
+        let shakeItem = NSMenuItem(title: "Beat-Drop Screen Shake & Shockwaves", action: #selector(toggleShake), keyEquivalent: "r")
         shakeItem.target = self
         menu.addItem(shakeItem)
         self.shakeMenuItem = shakeItem
 
-        let audioPermItem = NSMenuItem(title: "Enable Live Bass Audio…", action: #selector(requestBassAudioPermission), keyEquivalent: "")
+        let audioPermItem = NSMenuItem(title: "Reconnect Live System Audio…", action: #selector(requestBassAudioPermission), keyEquivalent: "")
         audioPermItem.target = self
         menu.addItem(audioPermItem)
 
-        let lyrItem = NSMenuItem(title: "Dynamic Neon Lyrics", action: #selector(toggleLyrics), keyEquivalent: "l")
+        let stormMoodParent = NSMenuItem(title: "Storm Mood", action: nil, keyEquivalent: "")
+        let stormMoodSub = NSMenu()
+        for mood in StormMood.allCases {
+            let mItem = NSMenuItem(title: mood.rawValue, action: #selector(selectStormMood(_:)), keyEquivalent: "")
+            mItem.target = self
+            mItem.representedObject = mood.rawValue
+            stormMoodSub.addItem(mItem)
+            stormMoodMenuItems[mood] = mItem
+        }
+        stormMoodParent.submenu = stormMoodSub
+        menu.addItem(stormMoodParent)
+
+        let sensParent = NSMenuItem(title: "Thunder Sensitivity", action: nil, keyEquivalent: "")
+        let sensSub = NSMenu()
+        for sens in ThunderSensitivity.allCases {
+            let sItem = NSMenuItem(title: sens.rawValue, action: #selector(selectThunderSensitivity(_:)), keyEquivalent: "")
+            sItem.target = self
+            sItem.representedObject = sens.rawValue
+            sensSub.addItem(sItem)
+            thunderSensMenuItems[sens] = sItem
+        }
+        sensParent.submenu = sensSub
+        menu.addItem(sensParent)
+
+        let stormSoundItem = NSMenuItem(title: "Ambient Rain & Thunder Sound", action: #selector(toggleStormSound), keyEquivalent: "s")
+        stormSoundItem.target = self
+        menu.addItem(stormSoundItem)
+        self.stormSoundMenuItem = stormSoundItem
+
+        let lyrItem = NSMenuItem(title: "Liquid Glass Lyrics", action: #selector(toggleLyrics), keyEquivalent: "l")
         lyrItem.target = self
         menu.addItem(lyrItem)
         self.lyricsMenuItem = lyrItem
@@ -1799,8 +1999,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         muteMenuItem?.isEnabled = (!useStormWebMode && !use3DPrismMode && hasActive)
         muteMenuItem?.title = isMuted ? "Unmute Video Audio" : "Mute Video Audio"
         pauseMenuItem?.title = isPaused ? "Resume Wallpaper" : "Pause Wallpaper"
+        audioStatusItem?.title = audioStatusText
         shakeMenuItem?.state = beatShakeEnabled ? .on : .off
+        stormSoundMenuItem?.state = stormSoundEnabled ? .on : .off
+        stormSoundMenuItem?.isEnabled = useStormWebMode
         lyricsMenuItem?.state = lyricsEnabled ? .on : .off
+        for (mood, item) in stormMoodMenuItems {
+            item.state = (mood == stormMood) ? .on : .off
+        }
+        for (sens, item) in thunderSensMenuItems {
+            item.state = (sens == thunderSensitivity) ? .on : .off
+        }
         for (theme, item) in themeMenuItems {
             item.state = (theme == neonTheme) ? .on : .off
         }
@@ -1874,7 +2083,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func requestBassAudioPermission() {
+        beatDetector.stop()
         beatDetector.start(allowPrompt: true)
+    }
+
+    @objc private func selectStormMood(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mood = StormMood(rawValue: raw) else { return }
+        stormMood = mood
+        defaults.set(mood.rawValue, forKey: "stormMood")
+        for sv in stormViews { sv.setStormMood(mood.jsValue) }
+        updateMenuStates()
+    }
+
+    @objc private func selectThunderSensitivity(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let sens = ThunderSensitivity(rawValue: raw) else { return }
+        thunderSensitivity = sens
+        beatDetector.sensitivity = sens
+        defaults.set(sens.rawValue, forKey: "thunderSensitivity")
+        updateMenuStates()
+    }
+
+    @objc private func toggleStormSound() {
+        stormSoundEnabled.toggle()
+        for sv in stormViews { sv.setStormSound(stormSoundEnabled) }
+        updateMenuStates()
     }
 
     @objc private func toggleLyrics() {

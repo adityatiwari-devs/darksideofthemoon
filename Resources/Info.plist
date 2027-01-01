@@ -22,5 +22,7 @@
     <true/>
     <key>NSAppleEventsUsageDescription</key>
     <string>Live Video Wallpaper reads the currently playing track and timestamp from Spotify and Apple Music to display synced neon lyrics on your desktop.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Live Video Wallpaper listens to real-time system audio bass and pitch energy to drive ocean shockwave ripples, storm weather intensity, and thunderstruck lightning.</string>
 </dict>
 </plist>
