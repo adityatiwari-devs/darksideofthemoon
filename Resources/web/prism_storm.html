@@ -97,7 +97,7 @@ function emitShockwave(strength) {
   shockCursor = (shockCursor + 1) % SHOCK_SLOTS;
 }
 
-const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,textureHeight:1024,clipBias:.003,shader:{
+const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1024,textureHeight:680,clipBias:.003,shader:{
  uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},t:{value:0},f:{value:0},amt:{value:.6},gust:{value:0},uShock:{value:shockRings}},
  vertexShader:'uniform mat4 textureMatrix;varying vec4 r;varying vec3 w;void main(){r=textureMatrix*vec4(position,1.);w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}',
  fragmentShader:`uniform sampler2D tDiffuse;uniform float t,f,amt,gust;uniform vec3 uShock[3];varying vec4 r;varying vec3 w;
@@ -295,8 +295,8 @@ function storm(now){const dt=Math.min(.05,(now-last)/1000);last=now;
 // ============================================================================
 
 // Fixed Retina-sharp offscreen canvases for whole-word sharp mask & rounded bevel height-field
-const LYRIC_TEX_W = 1408;
-const LYRIC_TEX_H = 512;
+const LYRIC_TEX_W = 1024;
+const LYRIC_TEX_H = 384;
 const sharpCanvas = document.createElement('canvas');
 const heightCanvas = document.createElement('canvas');
 sharpCanvas.width = LYRIC_TEX_W;  sharpCanvas.height = LYRIC_TEX_H;
@@ -458,11 +458,19 @@ lyricReflectMesh.renderOrder = 7;
 scene.add(lyricReflectMesh);
 
 // Toggle lyricReflectMesh ON strictly inside water's Reflector pass so main Liquid Glass view stays untouched!
+// Also hide tiny rain particles/streaks in blurred water reflection & throttle reflection pass to half-rate on Battery Saver.
 const _origWaterBeforeRender = water.onBeforeRender;
 water.onBeforeRender = function(renderer, scn, camera, geo, mat, grp) {
+  if (batterySaver && window.__frameCount > 2 && (window.__frameCount & 1) === 1) return;
+  const prevRainVis = rain.visible;
+  const prevStreakVis = streaks.visible;
+  rain.visible = false;
+  streaks.visible = false;
   lyricReflectMesh.visible = (lyricState.fadeAlpha > 0.004);
   if (_origWaterBeforeRender) _origWaterBeforeRender.call(this, renderer, scn, camera, geo, mat, grp);
   lyricReflectMesh.visible = false;
+  rain.visible = prevRainVis;
+  streaks.visible = prevStreakVis;
 };
 
 let safeInsets = { top: 44, bottom: 112, left: 24, right: 24 };
@@ -836,10 +844,10 @@ function layoutPhraseWords(words) {
   const fullText = words.map(w => w.text).join(' ');
   const hindi = isDevanagari(fullText);
 
-  // Bold rounded typography centered cleanly inside the 3D curved glass ribbon (1408 x 512)
-  const padX = 96;
-  const safeBoxH = ch - 96;
-  let fontSize = words.length > 10 ? 84 : 102;
+  // Bold rounded typography centered cleanly inside the 3D curved glass ribbon (1024 x 384)
+  const padX = 70;
+  const safeBoxH = ch - 72;
+  let fontSize = words.length > 10 ? 62 : 76;
 
   const makeFontSpec = (sz) => hindi
     ? `700 ${sz}px "Kohinoor Devanagari", "Devanagari Sangam MN", "Noto Sans Devanagari", ui-rounded, sans-serif`
@@ -875,7 +883,7 @@ function layoutPhraseWords(words) {
 
   if (totalH > safeBoxH * 0.92) {
     const shrink = Math.max(0.56, (safeBoxH * 0.90) / totalH);
-    fontSize = Math.max(48, Math.round(fontSize * shrink));
+    fontSize = Math.max(36, Math.round(fontSize * shrink));
     wrapped = wrapLines(fontSize);
     lineHeight = Math.round(fontSize * (hindi ? 1.32 : 1.14));
     totalH = wrapped.lines.length * lineHeight;
@@ -902,26 +910,49 @@ function layoutPhraseWords(words) {
   lyricState.fontSpec = fontSpec;
   lyricState.fontSize = fontSize;
   lyricState.lines = positioned;
+  lyricState.lastCanvasSig = '';
   initDrops();
 }
 
 function renderLyricsCanvases(nowPerf) {
   const cw = sharpCanvas.width;
   const ch = sharpCanvas.height;
-  sharpCtx.clearRect(0, 0, cw, ch);
-  heightCtx.clearRect(0, 0, cw, ch);
 
   if (!lyricState.enabled || lyricState.fadeAlpha <= 0.004 || lyricState.lines.length === 0) {
-    sharpTex.needsUpdate = true;
-    heightTex.needsUpdate = true;
+    if (lyricState.lastCanvasSig !== 'EMPTY') {
+      sharpCtx.clearRect(0, 0, cw, ch);
+      heightCtx.clearRect(0, 0, cw, ch);
+      sharpTex.needsUpdate = true;
+      heightTex.needsUpdate = true;
+      lyricState.lastCanvasSig = 'EMPTY';
+    }
     return;
   }
 
-  // Smoothly advance song position between Swift 0.25s polls so word arrivals are buttery 60 FPS!
-  const elapsedSincePoll = lyricState.isPlaying ? Math.min(Math.max((nowPerf - lyricState.lastUpdatePerf) / 1000, 0), 0.6) : 0;
+  // Smoothly advance song position between Swift polls so word arrivals are buttery smooth!
+  const elapsedSincePoll = lyricState.isPlaying ? Math.min(Math.max((nowPerf - lyricState.lastUpdatePerf) / 1000, 0), 1.35) : 0;
   const songNow = lyricState.songPos + elapsedSincePoll;
 
-  const dpr = R.getPixelRatio();
+  // Dirty-check signature: skip expensive CPU shadowBlur redraw & 2x GPU texture uploads when all words are settled!
+  const qFade = Math.round(lyricState.fadeAlpha * 40);
+  let sig = lyricState.phraseId + ':' + qFade + ':';
+  for (let li = 0; li < lyricState.lines.length; li++) {
+    const words = lyricState.lines[li].words;
+    for (let wi = 0; wi < words.length; wi++) {
+      const dt = songNow - words[wi].startTime;
+      if (dt < 0) sig += '0,';
+      else if (dt >= 0.22) sig += 'S,';
+      else sig += Math.round((dt / 0.21) * 16) + ',';
+    }
+  }
+  if (sig === lyricState.lastCanvasSig) {
+    return; // 100% identical frame — zero CPU blur and zero GPU texture upload!
+  }
+  lyricState.lastCanvasSig = sig;
+
+  sharpCtx.clearRect(0, 0, cw, ch);
+  heightCtx.clearRect(0, 0, cw, ch);
+
   sharpCtx.save();
   sharpCtx.font = lyricState.fontSpec;
   sharpCtx.textBaseline = 'alphabetic';
@@ -942,7 +973,7 @@ function renderLyricsCanvases(nowPerf) {
       const ease = 1.0 - Math.pow(1.0 - u, 3.0);
       const alpha = ease * lyricState.fadeAlpha;
       const scale = 0.85 + 0.15 * ease;
-      const arrivalBlur = (1.0 - ease) * 14.0 * dpr;
+      const arrivalBlur = (1.0 - ease) * 12.0;
 
       // 1. Sharp text mask (uses WebKit-native shadowBlur during arrival to sharpen cleanly into focus!)
       sharpCtx.save();
@@ -961,13 +992,13 @@ function renderLyricsCanvases(nowPerf) {
       sharpCtx.fillText(w.text, w.x - w.cx, w.y - w.cy);
       sharpCtx.restore();
 
-      // 2. Smooth rounded bevel height-field mask (100% WebKit-native shadowBlur!)
+      // 2. Smooth rounded bevel height-field mask (lightweight WebKit-native shadowBlur!)
       heightCtx.save();
       heightCtx.globalAlpha = alpha;
       heightCtx.translate(w.cx, w.cy);
       heightCtx.scale(scale, scale);
       heightCtx.shadowColor = '#ffffff';
-      heightCtx.shadowBlur = (11.0 * dpr) + arrivalBlur * 0.5;
+      heightCtx.shadowBlur = 11.0 + arrivalBlur * 0.45;
       heightCtx.fillStyle = '#ffffff';
       heightCtx.fillText(w.text, w.x - w.cx, w.y - w.cy);
       heightCtx.restore();
@@ -1217,11 +1248,14 @@ comp.addPass(liquidPass);
 
 let far = 1, t0 = performance.now(), intro = true;
 let isPaused = false;
+let batterySaver = false;
 let animHandle = 0;
+let fallbackTimer = 0;
 
 function size() {
   const w = Math.max(innerWidth, 1), h = Math.max(innerHeight, 1);
-  const dpr = Math.min(devicePixelRatio, 2);
+  const maxDpr = batterySaver ? 1.0 : 2;
+  const dpr = Math.min(devicePixelRatio, maxDpr);
   R.setPixelRatio(dpr);
   R.setSize(w, h);
   comp.setSize(w, h);
@@ -1277,10 +1311,64 @@ window.setLyricsEnabled = function(enabled) {
   }
 };
 
-window.setPaused = function(paused) {
-  isPaused = !!paused;
+function stopRenderLoop() {
+  if (animHandle) {
+    cancelAnimationFrame(animHandle);
+    animHandle = 0;
+  }
+  if (fallbackTimer) {
+    clearInterval(fallbackTimer);
+    fallbackTimer = 0;
+  }
+}
+
+function startRenderLoop() {
+  if (isPaused && hasRenderedFirstFrame) return;
+  if (!animHandle) {
+    animHandle = requestAnimationFrame(rafLoop);
+  }
+  // Lightweight watchdog only for desktop-level WKWebView when macOS pauses rAF
+  if (!fallbackTimer) {
+    const intervalMs = batterySaver ? 42 : 24;
+    fallbackTimer = setInterval(() => {
+      if (isPaused) { stopRenderLoop(); return; }
+      const now = performance.now();
+      const stallGap = batterySaver ? 40 : 24;
+      if ((now - lastRenderWallMs) >= stallGap) {
+        renderFrame(now);
+      }
+    }, intervalMs);
+  }
+}
+
+window.setBatterySaver = function(enabled) {
+  const next = !!enabled;
+  if (next === batterySaver) return;
+  batterySaver = next;
+  size();
   if (!isPaused) {
-    last = performance.now();
+    stopRenderLoop();
+    startRenderLoop();
+  }
+};
+
+window.setPaused = function(paused) {
+  const next = !!paused;
+  if (next === isPaused && (next ? (!animHandle && !fallbackTimer) : (animHandle || fallbackTimer))) return;
+  isPaused = next;
+  if (isPaused) {
+    if (hasRenderedFirstFrame) stopRenderLoop();
+    if (audio && audio.state === 'running') {
+      try { audio.suspend(); } catch (e) {}
+    }
+  } else {
+    const now = performance.now();
+    last = now;
+    prevFrameMs = now;
+    if (audio && audio.state === 'suspended') {
+      try { audio.resume(); } catch (e) {}
+    }
+    startRenderLoop();
   }
 };
 
@@ -1366,11 +1454,13 @@ window.updateLyricState = function(payload) {
 let prevFrameMs = performance.now();
 let lastRenderWallMs = 0;
 let hasRenderedFirstFrame = false;
+const _prevClearColor = new T.Color();
 window.__frameCount = 0;
 function renderFrame(now) {
   if (isPaused && hasRenderedFirstFrame) return;
-  // Avoid double-rendering if both rAF and timer fire in the same ~12ms slice
-  if (hasRenderedFirstFrame && (now - lastRenderWallMs) < 12) return;
+  // Cap frame pacing cleanly (~25 FPS in Battery Saver, 60 FPS plugged in) and avoid double-renders
+  const minFrameMs = batterySaver ? 38 : 14;
+  if (hasRenderedFirstFrame && (now - lastRenderWallMs) < minFrameMs) return;
   lastRenderWallMs = now;
   hasRenderedFirstFrame = true;
   window.__frameCount++;
@@ -1402,7 +1492,7 @@ function renderFrame(now) {
   // Smooth phrase fade-in / fade-out before the next phrase or when music pauses
   let targetFade = 0.0;
   if (lyricState.enabled && lyricState.visible && lyricState.lines.length > 0) {
-    const songNow = lyricState.songPos + (lyricState.isPlaying ? Math.min(Math.max((now - lyricState.lastUpdatePerf) / 1000, 0), 0.6) : 0);
+    const songNow = lyricState.songPos + (lyricState.isPlaying ? Math.min(Math.max((now - lyricState.lastUpdatePerf) / 1000, 0), 1.1) : 0);
     const timeToEnd = lyricState.lineEnd > 0 ? (lyricState.lineEnd - songNow) : 99.0;
     if (timeToEnd < 0.26) {
       targetFade = Math.max(0.0, timeToEnd / 0.26);
@@ -1465,7 +1555,7 @@ function renderFrame(now) {
     lyricReflectMesh.updateMatrixWorld(true);
 
     const prevTarget = R.getRenderTarget();
-    const prevClear = R.getClearColor(new T.Color());
+    const prevClear = R.getClearColor(_prevClearColor);
     const prevClearAlpha = R.getClearAlpha();
     R.setRenderTarget(lyricMaskRT);
     R.setClearColor(0x000000, 0);
@@ -1506,15 +1596,18 @@ function renderFrame(now) {
   }
 }
 function rafLoop(now) {
+  if (isPaused && hasRenderedFirstFrame) {
+    animHandle = 0;
+    return;
+  }
   animHandle = requestAnimationFrame(rafLoop);
   renderFrame(now);
 }
-// Paint first frame immediately, then run rAF + 60fps fallback timer for desktop-level WKWebView
+// Paint first frame immediately, then run rAF + stall-watchdog (fully stopped when paused!)
 renderFrame(performance.now());
-requestAnimationFrame(rafLoop);
-setInterval(() => {
-  if (!isPaused) renderFrame(performance.now());
-}, 16);
+if (!isPaused) {
+  startRenderLoop();
+}
 </script>
 </body>
 </html>

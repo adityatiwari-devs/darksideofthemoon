@@ -2,6 +2,7 @@ import Cocoa
 import AVFoundation
 import CoreAudio
 import AudioToolbox
+import IOKit.ps
 import CoreGraphics
 import CoreMedia
 import CryptoKit
@@ -115,8 +116,9 @@ final class AudioBeatDetector: NSObject {
     private var tapID: AudioObjectID = kAudioObjectUnknown
     private var aggregateDeviceID: AudioObjectID = kAudioObjectUnknown
     private var ioProcID: AudioDeviceIOProcID?
-    private let audioQueue = DispatchQueue(label: "com.livevideowallpaper.coreaudio", qos: .userInteractive)
+    private let audioQueue = DispatchQueue(label: "com.livevideowallpaper.coreaudio", qos: .utility)
     private var isRunning = false
+    private var wantRunning = false
     private(set) var hasLiveAudio = false
 
     private var lowPassState: Float = 0
@@ -149,22 +151,28 @@ final class AudioBeatDetector: NSObject {
     }
 
     func start(allowPrompt: Bool = false) {
-        guard !isRunning else { return }
         guard #available(macOS 14.2, *) else {
             writeAudioLog("CoreAudio Process Tap requires macOS 14.2+")
             notifyStatus(false, "Requires macOS 14.2+")
             return
         }
 
-        isRunning = true
-        receivedNonZeroAudio = false
         audioQueue.async { [weak self] in
-            self?.startCoreAudioTap()
+            guard let self = self else { return }
+            self.wantRunning = true
+            guard !self.isRunning else { return }
+            self.isRunning = true
+            self.receivedNonZeroAudio = false
+            self.startCoreAudioTap()
         }
     }
 
     @available(macOS 14.2, *)
     private func startCoreAudioTap() {
+        guard wantRunning else {
+            isRunning = false
+            return
+        }
         // 1. Create global stereo audio-only tap (unmuted, private — NEVER asks for Screen Recording!)
         let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
         tapDesc.name = "LiveVideoWallpaper Audio Tap"
@@ -192,7 +200,7 @@ final class AudioBeatDetector: NSObject {
         let uidStatus = AudioObjectGetPropertyData(newTapID, &tapUIDAddr, 0, nil, &uidSize, &tapUIDCF)
         guard uidStatus == noErr, let tapUID = tapUIDCF?.takeRetainedValue() as String? else {
             writeAudioLog("Failed reading tap UID: OSStatus=\(uidStatus)")
-            stop()
+            teardownCoreAudioTapOnQueue()
             notifyStatus(false, "Tap UID error")
             return
         }
@@ -217,7 +225,7 @@ final class AudioBeatDetector: NSObject {
         let aggStatus = AudioHardwareCreateAggregateDevice(aggDict as CFDictionary, &aggID)
         guard aggStatus == noErr, aggID != kAudioObjectUnknown else {
             writeAudioLog("AudioHardwareCreateAggregateDevice failed: OSStatus=\(aggStatus)")
-            stop()
+            teardownCoreAudioTapOnQueue()
             notifyStatus(false, "Aggregate device error")
             return
         }
@@ -230,7 +238,7 @@ final class AudioBeatDetector: NSObject {
         }
         guard ioStatus == noErr, let validProcID = procID else {
             writeAudioLog("AudioDeviceCreateIOProcIDWithBlock failed: OSStatus=\(ioStatus)")
-            stop()
+            teardownCoreAudioTapOnQueue()
             notifyStatus(false, "IOProc attach error")
             return
         }
@@ -239,8 +247,13 @@ final class AudioBeatDetector: NSObject {
         let startStatus = AudioDeviceStart(aggID, validProcID)
         guard startStatus == noErr else {
             writeAudioLog("AudioDeviceStart failed: OSStatus=\(startStatus)")
-            stop()
+            teardownCoreAudioTapOnQueue()
             notifyStatus(false, "Audio start failed")
+            return
+        }
+
+        if !wantRunning {
+            teardownCoreAudioTapOnQueue()
             return
         }
 
@@ -248,7 +261,7 @@ final class AudioBeatDetector: NSObject {
         notifyStatus(true, "Active ✓ (Audio-Only Tap)")
     }
 
-    func stop() {
+    private func teardownCoreAudioTapOnQueue() {
         isRunning = false
         hasLiveAudio = false
         let aggID = aggregateDeviceID
@@ -270,21 +283,32 @@ final class AudioBeatDetector: NSObject {
         }
     }
 
+    func stop() {
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.wantRunning = false
+            guard self.isRunning || self.aggregateDeviceID != kAudioObjectUnknown || self.tapID != kAudioObjectUnknown else { return }
+            self.teardownCoreAudioTapOnQueue()
+            self.notifyStatus(false, "Paused (Idle)")
+        }
+    }
+
     private func processAudioBufferList(_ listPtr: UnsafePointer<AudioBufferList>) {
         let abl = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: listPtr))
         guard let firstBuf = abl.first, let rawData = firstBuf.mData, firstBuf.mDataByteSize >= 4 else { return }
 
         let floatCount = Int(firstBuf.mDataByteSize) / MemoryLayout<Float>.size
-        let strideStep = max(1, Int(firstBuf.mNumberChannels))
+        // Decimate by 2x (24 kHz effective rate, 12 kHz Nyquist) -> cuts real-time DSP CPU in HALF with identical beat/high-pitch tracking!
+        let strideStep = max(1, Int(firstBuf.mNumberChannels)) * 2
         let samples = rawData.assumingMemoryBound(to: Float.self)
 
-        // Tri-band real-time analyzer:
+        // Tri-band real-time analyzer (alpha adjusted for 2x decimation):
         // 1. Sub-bass heavy drops (~160 Hz)
         // 2. Mid-kick punch (~200-700 Hz)
         // 3. High-pitch surges (> 1.5 kHz: soaring vocals, high guitar/synth peaks!)
-        let bassAlpha: Float = 0.022
-        let midAlpha: Float = 0.095
-        let hiCutAlpha: Float = 0.18
+        let bassAlpha: Float = 0.043
+        let midAlpha: Float = 0.180
+        let hiCutAlpha: Float = 0.330
         var bassSumSq: Float = 0
         var punchSumSq: Float = 0
         var highSumSq: Float = 0
@@ -803,15 +827,18 @@ final class MusicLyricsEngine {
     private var lyricsCache: [String: [LyricLine]] = [:]
     private var inFlightKeys: Set<String> = []
     private var isEnabled: Bool = true
+    private var isSuspended: Bool = false
+    private var isPollInFlight: Bool = false
+    private var hasEmittedHidden: Bool = false
     private var lastEmittedLine: String = ""
     private(set) var isPlayingMusic: Bool = false
     private(set) var currentTrackIsFast: Bool = false
 
     func start() {
-        stop()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            self?.pollNowPlaying()
-        }
+        isSuspended = false
+        timer?.invalidate()
+        timer = nil
+        guard isEnabled else { return }
         pollNowPlaying()
     }
 
@@ -819,13 +846,45 @@ final class MusicLyricsEngine {
         timer?.invalidate()
         timer = nil
         isPlayingMusic = false
-        onUpdate?("", "", false, false, false)
-        emitHiddenPayload()
+        isPollInFlight = false
+        if !hasEmittedHidden {
+            hasEmittedHidden = true
+            DispatchQueue.main.async { self.onUpdate?("", "", false, false, false) }
+            emitHiddenPayload()
+        }
+    }
+
+    /// Suspends all osascript polling while desktop is covered or wallpaper is paused (0% CPU!)
+    func suspend() {
+        isSuspended = true
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func resume() {
+        guard isSuspended else { return }
+        isSuspended = false
+        guard isEnabled else { return }
+        timer?.invalidate()
+        timer = nil
+        pollNowPlaying()
     }
 
     func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
-        if enabled { start() } else { stop() }
+        if enabled && !isSuspended { start() } else { stop() }
+    }
+
+    private func scheduleNextPoll(after interval: TimeInterval) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isEnabled, !self.isSuspended else { return }
+            self.timer?.invalidate()
+            let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+                self?.pollNowPlaying()
+            }
+            t.tolerance = min(interval * 0.25, 0.5)
+            self.timer = t
+        }
     }
 
     private func emitHiddenPayload() {
@@ -840,20 +899,29 @@ final class MusicLyricsEngine {
     }
 
     private func pollNowPlaying() {
-        guard isEnabled else { return }
+        guard isEnabled, !isSuspended, !isPollInFlight else { return }
 
         let spotifyRunning = isAppRunning("com.spotify.client")
         let musicRunning = isAppRunning("com.apple.Music")
 
         if !spotifyRunning && !musicRunning {
             isPlayingMusic = false
-            DispatchQueue.main.async { self.onUpdate?("", "", false, false, false) }
-            emitHiddenPayload()
+            if !hasEmittedHidden {
+                hasEmittedHidden = true
+                DispatchQueue.main.async { self.onUpdate?("", "", false, false, false) }
+                emitHiddenPayload()
+            }
+            // Neither music app is open — check slowly (every 3.0s, zero osascript spawned!)
+            scheduleNextPoll(after: 3.0)
             return
         }
 
+        isPollInFlight = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
+            defer { self.isPollInFlight = false }
+            guard self.isEnabled, !self.isSuspended else { return }
+
             var track: NowPlayingTrack?
 
             if spotifyRunning {
@@ -867,12 +935,18 @@ final class MusicLyricsEngine {
 
             guard let active = track, active.isPlaying, !active.title.isEmpty else {
                 self.isPlayingMusic = false
-                DispatchQueue.main.async { self.onUpdate?("", "", false, false, false) }
-                self.emitHiddenPayload()
+                if !self.hasEmittedHidden {
+                    self.hasEmittedHidden = true
+                    DispatchQueue.main.async { self.onUpdate?("", "", false, false, false) }
+                    self.emitHiddenPayload()
+                }
+                // Music app is open but paused — back off to 2.0s to save battery!
+                self.scheduleNextPoll(after: 2.0)
                 return
             }
 
             self.isPlayingMusic = true
+            self.hasEmittedHidden = false
             let key = "\(active.artist.lowercased())|\(active.title.lowercased())"
             let trackInfo = "♪  \(active.title) — \(active.artist)  (\(active.sourceApp))"
 
@@ -891,36 +965,41 @@ final class MusicLyricsEngine {
                     DispatchQueue.main.async { self.onPhraseUpdate?(json, trackInfo, true) }
                 }
             }
+            // Playing smoothly: poll every 0.85s (JS smoothly interpolates exact word timing between polls!)
+            self.scheduleNextPoll(after: 0.85)
         }
     }
 
+    private let scriptQueue = DispatchQueue(label: "com.livevideowallpaper.applescript", qos: .utility)
+    private var compiledScripts: [String: NSAppleScript] = [:]
+
     private func queryApp(name: String, label: String) -> NowPlayingTrack? {
-        let script = """
-        tell application "\(name)"
-            if player state is playing then
-                return (name of current track) & "|||" & (artist of current track) & "|||" & (player position as string)
-            end if
-        end tell
-        """
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", script]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else { return nil }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard let out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !out.isEmpty else { return nil }
-            let parts = out.components(separatedBy: "|||")
-            guard parts.count == 3, let pos = Double(parts[2].replacingOccurrences(of: ",", with: ".")) else { return nil }
-            return NowPlayingTrack(title: parts[0], artist: parts[1], position: pos, isPlaying: true, sourceApp: label)
-        } catch {
-            return nil
+        let out: String? = scriptQueue.sync {
+            let script: NSAppleScript
+            if let cached = compiledScripts[name] {
+                script = cached
+            } else {
+                let src = """
+                tell application "\(name)"
+                    if player state is playing then
+                        return (name of current track) & "|||" & (artist of current track) & "|||" & (player position as string)
+                    end if
+                end tell
+                """
+                guard let created = NSAppleScript(source: src) else { return nil }
+                created.compileAndReturnError(nil)
+                compiledScripts[name] = created
+                script = created
+            }
+            var err: NSDictionary?
+            let res = script.executeAndReturnError(&err)
+            guard err == nil else { return nil }
+            return res.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        guard let str = out, !str.isEmpty else { return nil }
+        let parts = str.components(separatedBy: "|||")
+        guard parts.count == 3, let pos = Double(parts[2].replacingOccurrences(of: ",", with: ".")) else { return nil }
+        return NowPlayingTrack(title: parts[0], artist: parts[1], position: pos, isPlaying: true, sourceApp: label)
     }
 
     private func fetchSyncedLyrics(artist: String, title: String, cacheKey: String) {
@@ -1349,11 +1428,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var stormSoundEnabled: Bool = false
     private var stormMood: StormMood = .auto
     private var thunderSensitivity: ThunderSensitivity = .balanced
+    private var batterySaverAuto: Bool = true
+    private var isCurrentlyOnBattery: Bool = false
     private var audioStatusText: String = "Live Audio: Starting…"
     private var neonTheme: NeonTheme = .cyan
 
     private var currentVideoItem: NSMenuItem?
+    private var powerStatusItem: NSMenuItem?
     private var audioStatusItem: NSMenuItem?
+    private var batterySaverMenuItem: NSMenuItem?
     private var stormModeMenuItem: NSMenuItem?
     private var prismModeMenuItem: NSMenuItem?
     private var videoModeMenuItem: NSMenuItem?
@@ -1383,6 +1466,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if defaults.object(forKey: "lyricsEnabled") != nil {
             lyricsEnabled = defaults.bool(forKey: "lyricsEnabled")
         }
+        if defaults.object(forKey: "batterySaverAuto") != nil {
+            batterySaverAuto = defaults.bool(forKey: "batterySaverAuto")
+        }
+        isCurrentlyOnBattery = isSystemOnBattery()
         if let savedTheme = defaults.string(forKey: "neonTheme"),
            let parsed = NeonTheme(rawValue: savedTheme) {
             neonTheme = parsed
@@ -1549,20 +1636,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Pauses WebGL/video rendering automatically when a normal app window fully covers the desktop!
+    /// Detects whether Mac is unplugged on battery or in macOS Low Power Mode
+    private func isSystemOnBattery() -> Bool {
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { return true }
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let type = IOPSGetProvidingPowerSourceType(blob)?.takeRetainedValue() as String? else {
+            return false
+        }
+        return type == kIOPSBatteryPowerValue
+    }
+
+    private func updateBatterySaverMode(force: Bool = false) {
+        let onBattery = isSystemOnBattery()
+        let shouldSave = batterySaverAuto && onBattery
+        if force || onBattery != isCurrentlyOnBattery {
+            isCurrentlyOnBattery = onBattery
+            for sv in stormViews { sv.setBatterySaver(shouldSave) }
+            updateMenuStates()
+        }
+    }
+
+    /// Pauses WebGL, video, audio tap, AND lyrics polling automatically when foreground apps cover the desktop!
     private var launchDate = Date()
 
     private func startDesktopOcclusionMonitor() {
         launchDate = Date()
         occlusionTimer?.invalidate()
-        occlusionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.checkDesktopOcclusion()
+            self?.updateBatterySaverMode()
         }
+        t.tolerance = 0.8
+        occlusionTimer = t
     }
 
     private func checkDesktopOcclusion() {
-        // Keep rendering live during the first 10 seconds so the intro glide always plays smoothly
-        if Date().timeIntervalSince(launchDate) < 10.0 {
+        // Brief 3.5s grace period right at launch so first frame & intro attach cleanly
+        if Date().timeIntervalSince(launchDate) < 3.5 {
             if isDesktopCovered {
                 isDesktopCovered = false
                 applyEffectivePauseState()
@@ -1571,8 +1681,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         guard let mainScreen = NSScreen.main else { return }
-        let fullArea = max(mainScreen.frame.width * mainScreen.frame.height, 1.0)
+        let fullFrame = mainScreen.frame
+        let visFrame = mainScreen.visibleFrame
+        let visArea = max(visFrame.width * visFrame.height, 1.0)
+        // Convert visibleFrame to top-left CGWindow coordinates for accurate multi-window Split-View coverage
+        let cgVisTop = fullFrame.height - (visFrame.origin.y + visFrame.height)
+        let cgVisRect = CGRect(x: visFrame.origin.x, y: cgVisTop, width: visFrame.width, height: visFrame.height)
         var covered = false
+        var opaqueRects: [CGRect] = []
 
         if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
             let myPID = ProcessInfo.processInfo.processIdentifier
@@ -1581,12 +1697,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != myPID,
                       let alpha = w[kCGWindowAlpha as String] as? Double, alpha > 0.95,
                       let boundsDict = w[kCGWindowBounds as String] as? [String: Any],
+                      let bx = boundsDict["X"] as? CGFloat,
+                      let by = boundsDict["Y"] as? CGFloat,
                       let bw = boundsDict["Width"] as? CGFloat,
                       let bh = boundsDict["Height"] as? CGFloat else { continue }
-                if (bw * bh) / fullArea >= 0.94 {
+                if (bw * bh) / visArea >= 0.88 {
                     covered = true
                     break
                 }
+                if bw > 200 && bh > 200 {
+                    opaqueRects.append(CGRect(x: bx, y: by, width: bw, height: bh))
+                }
+            }
+        }
+
+        // Also detect Split-View / tiled multiple windows covering >= 86% of the usable screen
+        if !covered && opaqueRects.count >= 2 {
+            let cols = 12, rows = 8
+            var hitCount = 0
+            for r in 0..<rows {
+                let py = cgVisRect.minY + (CGFloat(r) + 0.5) / CGFloat(rows) * cgVisRect.height
+                for c in 0..<cols {
+                    let px = cgVisRect.minX + (CGFloat(c) + 0.5) / CGFloat(cols) * cgVisRect.width
+                    let pt = CGPoint(x: px, y: py)
+                    if opaqueRects.contains(where: { $0.contains(pt) }) {
+                        hitCount += 1
+                    }
+                }
+            }
+            if Double(hitCount) / Double(cols * rows) >= 0.86 {
+                covered = true
             }
         }
 
@@ -1600,7 +1740,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let shouldPause = isPaused || isDesktopCovered
         for sv in stormViews { sv.setPaused(shouldPause) }
         for p in prismViews { p.isPlaying = !shouldPause }
-        if shouldPause { queuePlayer?.pause() } else { queuePlayer?.play() }
+        if shouldPause {
+            queuePlayer?.pause()
+            lyricsEngine.suspend()
+            beatDetector.stop()
+        } else {
+            queuePlayer?.play()
+            if lyricsEnabled { lyricsEngine.resume() }
+            if beatShakeEnabled { beatDetector.start() }
+            updateBatterySaverMode(force: true)
+        }
+        updateMenuStates()
     }
 
     private func triggerBeatShake(intensity: CGFloat) {
@@ -1740,6 +1890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 stormView.setLyricsEnabled(lyricsEnabled)
                 stormView.setStormMood(stormMood.jsValue)
                 stormView.setStormSound(stormSoundEnabled)
+                stormView.setBatterySaver(batterySaverAuto && isSystemOnBattery())
                 stormView.setPaused(isPaused || isDesktopCovered)
                 stormViews.append(stormView)
 
@@ -1832,12 +1983,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePowerStateChange),
+            name: NSNotification.Name.NSProcessInfoPowerStateDidChange,
+            object: nil
+        )
         let wsCenter = NSWorkspace.shared.notificationCenter
         wsCenter.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
         wsCenter.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.willSleepNotification, object: nil)
         wsCenter.addObserver(self, selector: #selector(handleWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
         wsCenter.addObserver(self, selector: #selector(handleWake), name: NSWorkspace.didWakeNotification, object: nil)
         wsCenter.addObserver(self, selector: #selector(handleSpaceChange), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        wsCenter.addObserver(self, selector: #selector(handleWindowActivityChange), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        wsCenter.addObserver(self, selector: #selector(handleWindowActivityChange), name: NSWorkspace.didHideApplicationNotification, object: nil)
+        wsCenter.addObserver(self, selector: #selector(handleWindowActivityChange), name: NSWorkspace.didUnhideApplicationNotification, object: nil)
+    }
+
+    @objc private func handlePowerStateChange() {
+        DispatchQueue.main.async { [weak self] in
+            self?.updateBatterySaverMode(force: true)
+        }
+    }
+
+    @objc private func handleWindowActivityChange() {
+        // React immediately when user switches to/from a foreground app or reveals the desktop
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.checkDesktopOcclusion()
+        }
     }
 
     private func updateSafeInsetsOnly() {
@@ -1882,14 +2055,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         queuePlayer?.pause()
         for sv in stormViews { sv.setPaused(true) }
         for p in prismViews { p.isPlaying = false }
-        lyricsEngine.stop()
+        lyricsEngine.suspend()
         beatDetector.stop()
     }
 
     @objc private func handleWake() {
+        checkDesktopOcclusion()
         applyEffectivePauseState()
-        if lyricsEnabled { lyricsEngine.start() }
-        if beatShakeEnabled { beatDetector.start() }
     }
 
     // MARK: - Menu Bar
@@ -1912,6 +2084,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         currentItem.isEnabled = false
         menu.addItem(currentItem)
         self.currentVideoItem = currentItem
+
+        let powerStatus = NSMenuItem(title: "Power: Checking…", action: nil, keyEquivalent: "")
+        powerStatus.isEnabled = false
+        menu.addItem(powerStatus)
+        self.powerStatusItem = powerStatus
 
         let audioStatus = NSMenuItem(title: audioStatusText, action: nil, keyEquivalent: "")
         audioStatus.isEnabled = false
@@ -1994,6 +2171,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(lyrItem)
         self.lyricsMenuItem = lyrItem
 
+        let battItem = NSMenuItem(title: "Auto Battery Saver (Low Power on Battery)", action: #selector(toggleBatterySaver), keyEquivalent: "b")
+        battItem.target = self
+        menu.addItem(battItem)
+        self.batterySaverMenuItem = battItem
+
         let themeMenuParent = NSMenuItem(title: "Neon Color", action: nil, keyEquivalent: "")
         let themeSub = NSMenu()
         for t in NeonTheme.allCases {
@@ -2049,6 +2231,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         muteMenuItem?.isEnabled = (!useStormWebMode && !use3DPrismMode && hasActive)
         muteMenuItem?.title = isMuted ? "Unmute Video Audio" : "Mute Video Audio"
         pauseMenuItem?.title = isPaused ? "Resume Wallpaper" : "Pause Wallpaper"
+        if isPaused {
+            powerStatusItem?.title = "Power: Paused (0% Background)"
+        } else if isDesktopCovered {
+            powerStatusItem?.title = "Power: Sleeping (Desktop Covered — 0%)"
+        } else if batterySaverAuto && isCurrentlyOnBattery {
+            powerStatusItem?.title = "Power: Battery Saver (Low GPU)"
+        } else {
+            powerStatusItem?.title = "Power: Full Retina (60 FPS)"
+        }
+        batterySaverMenuItem?.state = batterySaverAuto ? .on : .off
         audioStatusItem?.title = audioStatusText
         shakeMenuItem?.state = beatShakeEnabled ? .on : .off
         stormSoundMenuItem?.state = stormSoundEnabled ? .on : .off
@@ -2128,7 +2320,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleShake() {
         beatShakeEnabled.toggle()
         defaults.set(beatShakeEnabled, forKey: "beatShakeEnabled")
-        if beatShakeEnabled { beatDetector.start() } else { beatDetector.stop() }
+        if beatShakeEnabled && !(isPaused || isDesktopCovered) { beatDetector.start() } else { beatDetector.stop() }
+        updateMenuStates()
+    }
+
+    @objc private func toggleBatterySaver() {
+        batterySaverAuto.toggle()
+        defaults.set(batterySaverAuto, forKey: "batterySaverAuto")
+        updateBatterySaverMode(force: true)
         updateMenuStates()
     }
 
@@ -2165,7 +2364,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lyricsEnabled.toggle()
         defaults.set(lyricsEnabled, forKey: "lyricsEnabled")
         for sv in stormViews { sv.setLyricsEnabled(lyricsEnabled) }
-        lyricsEngine.setEnabled(lyricsEnabled)
+        if lyricsEnabled && !(isPaused || isDesktopCovered) {
+            lyricsEngine.setEnabled(true)
+        } else {
+            lyricsEngine.setEnabled(lyricsEnabled)
+            if isPaused || isDesktopCovered { lyricsEngine.suspend() }
+        }
         updateMenuStates()
     }
 
