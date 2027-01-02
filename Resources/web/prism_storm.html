@@ -134,31 +134,19 @@ const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,text
     shockGlow+=exp(-dr*dr*2.8)*pow(max(0.,1.-age/2.5),1.20)*str;
    }
   }
-  // High-notes & guitar surface sizzle: fast capillary micro-ripples & electric effervescence!
-  float sizzleSpark=0.;
-  if(uSizzle>.01){
-   float nearFocus=exp(-rad*rad*0.0085);
-   float szAmp=uSizzle*(0.055+0.135*nearFocus);
-   vec2 sp1=p*11.5+vec2(t*14.0,-t*11.0);
-   vec2 sp2=p*19.0+vec2(-t*18.5,t*15.2);
-   vec2 sp3=p*29.0+vec2(t*23.0,t*19.5);
-   s+=vec2(sin(sp1.x+cos(sp1.y)),cos(sp1.y-sin(sp1.x)))*szAmp*0.95;
-   s+=vec2(cos(sp2.y+sp2.x*0.7),sin(sp2.x-sp2.y*0.8))*szAmp*0.65;
-   s+=vec2(sin(sp3.x-sp3.y),cos(sp3.x+sp3.y))*szAmp*0.38;
-   // Dancing high-frequency cellular micro-sparks (sizzling water effervescence!)
-   vec2 sg=p*6.2;
-   vec2 sc=floor(sg);
-   vec2 sf=fract(sg)-.5;
-   float cellPhase=fract(t*(3.4+uSizzle*4.2)+h(sc)*6.28);
-   float pop=sin(cellPhase*3.14159);
-   pop=pop*pop*pop;
-   float d2=dot(sf-(vec2(h(sc+1.7),h(sc+5.3))-.5)*0.55, sf-(vec2(h(sc+1.7),h(sc+5.3))-.5)*0.55);
-   float sparkA=exp(-d2*75.0)*pop*step(0.62-uSizzle*0.34, h(sc+floor(t*7.5)*0.13));
-   vec2 sg2=p*11.5+vec2(3.1,7.4);
-   vec2 sc2=floor(sg2);
-   vec2 sf2=fract(sg2)-.5;
-   float sparkB=exp(-dot(sf2,sf2)*95.0)*step(0.76-uSizzle*0.30, h(sc2+floor(t*12.0)*0.19));
-   sizzleSpark=(sparkA*1.15+sparkB*0.85)*uSizzle*(0.35+0.95*nearFocus)/(1.+dist*0.04);
+  // High-notes & guitar sizzle: smooth, silky little capillary waves gliding across the water (no grainy texture!)
+  if(uSizzle>.005){
+   float nearFocus=0.35+0.65*exp(-rad*rad*0.006);
+   float szAmp=uSizzle*0.068*nearFocus;
+   float wq=4.8, wa=szAmp, wang=0.65;
+   for(int i=0;i<4;i++){
+    vec2 wd=vec2(cos(wang),sin(wang));
+    float ph=dot(wd,p)*wq - t*(3.4+float(i)*1.35) + float(i)*1.7;
+    s+=wd*wa*cos(ph);
+    wq*=1.38;
+    wa*=0.72;
+    wang+=1.52;
+   }
   }
   s*=(1.+abs(gust)*2.2)/(1.+dist*.035);
   vec3 n=normalize(vec3(-s.x,1.,-s.y)),view=normalize(cameraPosition-w);
@@ -169,13 +157,8 @@ const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,text
   vec3 col=vec3(.002,.006,.01)+ref*min(1.,fr*2.+.22)+sky*fr*2.;
   // Subtle shimmering wavefront crest picking up reflected rainbow & storm light
   col+=mix(vec3(.35,.55,.88),ref*1.65+vec3(.22),0.68)*shockGlow*0.42;
-  // Electric sizzling water shimmer catching the prism rainbow + crisp silver highlights!
-  if(sizzleSpark>0.001){
-   vec3 sizzleCol=mix(vec3(.62,.84,1.0), ref*2.4+vec3(.38,.45,.58), 0.72);
-   col+=sizzleCol*sizzleSpark*0.95;
-  }
   float glint=pow(max(dot(reflect(-view,n),normalize(vec3(-.3,.25,-1.))),0.),60.);
-  col+=vec3(.5,.6,.75)*glint*(.12+f+uSizzle*.32);
+  col+=vec3(.5,.6,.75)*glint*(.12+f+uSizzle*.16);
   gl_FragColor=vec4(mix(col,vec3(.012,.015,.02)+vec3(.1,.12,.18)*f,smoothstep(14.,50.,length(p))),1.);}`}});
 water.rotation.x=-Math.PI/2;water.position.y=H*.025;scene.add(water);
 
@@ -676,13 +659,13 @@ function updateLyricOrbit(nowMs, dt) {
     _targetLyricPos.set(Math.sin(az) * radius, py, Math.cos(az) * radius);
 
     if (!intro) {
-      const targetCamAz = az * 0.42 + Math.sin(az * 0.5 + cineShot.seedA * 0.1) * 0.42;
-      const targetCamY = 1.55 + (py - 2.0) * 0.40 + 0.24 * Math.sin(t * 0.52);
-      const targetCamDist = (12.2 + 1.5 * Math.cos(az * 0.80)) * far;
+      // Smooth continuous camera glide (NEVER whip-spins or snaps across angle wrap boundaries!)
+      camFollowAz += dt * (0.14 + 0.04 * Math.sin(t * 0.45)) * lyricState.orbitDir;
+      const targetCamY = 1.55 + (py - 2.0) * 0.32 + 0.20 * Math.sin(t * 0.52);
+      const targetCamDist = (12.4 + 1.1 * Math.cos(t * 0.30)) * far;
 
-      const followLerp = Math.min(1.0, dt * 1.45);
-      camFollowAz += (targetCamAz - camFollowAz) * followLerp;
-      camFollowY  += (targetCamY  - camFollowY)  * followLerp;
+      const followLerp = Math.min(1.0, dt * 1.35);
+      camFollowY    += (targetCamY    - camFollowY)    * followLerp;
       camFollowDist += (targetCamDist - camFollowDist) * followLerp;
 
       cam.position.set(
@@ -1516,11 +1499,15 @@ function renderFrame(now) {
     camFollowDist = d;
     if (u >= 1) intro = false;
   } else if (lyricState.fadeAlpha <= 0.004) {
-    // Gentle serene orbit around the pyramid when no lyrics are active
-    camFollowAz += dt * 0.08;
-    const d = 13.0 * far;
-    cam.position.set(Math.sin(camFollowAz) * d, 1.75 + 0.15 * Math.sin(now * 0.0005), Math.cos(camFollowAz) * d);
-    _camLookTarget.lerp(ctl.target, Math.min(1.0, dt * 1.5));
+    // Gentle serene orbit around the pyramid when no lyrics are active (continuous with camFollowY/Dist!)
+    camFollowAz += dt * 0.08 * lyricState.orbitDir;
+    const targetY = 1.75 + 0.15 * Math.sin(now * 0.0005);
+    const targetD = 13.0 * far;
+    const k = Math.min(1.0, dt * 1.5);
+    camFollowY += (targetY - camFollowY) * k;
+    camFollowDist += (targetD - camFollowDist) * k;
+    cam.position.set(Math.sin(camFollowAz) * camFollowDist, camFollowY, Math.cos(camFollowAz) * camFollowDist);
+    _camLookTarget.lerp(ctl.target, k);
     cam.lookAt(_camLookTarget);
   }
 
