@@ -113,18 +113,18 @@ const seaVortices = [new T.Vector4(0, 0, -100, 0), new T.Vector4(0, 0, -100, 0)]
 let vortexCursor = 0;
 let lastVortexSide = 1;
 function spawnSeaVortex(strength) {
-  const s = Math.min(1.0, Math.max(0.45, Number(strength) || 0.75));
-  // Place visibly on the open sea in front/flanks of the current camera, clear of the pyramid base (r >= 4.4)
+  const s = Math.min(1.0, Math.max(0.50, Number(strength) || 0.80));
+  // Place prominently in the mid-foreground sea beside the pyramid so the entire swirling cyclone hole is clearly framed!
   const fwd = new T.Vector3(0, 0, -1).applyQuaternion(cam.quaternion).setY(0).normalize();
   const right = new T.Vector3(1, 0, 0).applyQuaternion(cam.quaternion).setY(0).normalize();
   lastVortexSide = -lastVortexSide;
-  const distFromCam = 6.4 + Math.random() * 3.6;
-  const lateral = lastVortexSide * (2.6 + Math.random() * 2.8);
+  const distFromCam = 8.4 + Math.random() * 3.4;
+  const lateral = lastVortexSide * (3.2 + Math.random() * 2.6);
   const pos = cam.position.clone().addScaledVector(fwd, distFromCam).addScaledVector(right, lateral);
-  // Ensure it stays clear outside the pyramid's footprint so the hole opens dramatically beside it
+  // Keep clear outside the pyramid's footprint so the cyclone hole opens dramatically beside it
   const radFromOrigin = Math.hypot(pos.x, pos.z);
-  if (radFromOrigin < 4.5) {
-    const push = 4.6 / Math.max(radFromOrigin, 0.01);
+  if (radFromOrigin < 4.7) {
+    const push = 4.8 / Math.max(radFromOrigin, 0.01);
     pos.x *= push;
     pos.z *= push;
   }
@@ -200,28 +200,28 @@ const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,text
     float vEnv=openEnv*closeEnv*vStr;
     vec2 dv=p-uVortex[i].xy;
     float vr=length(dv);
-    float maxR=2.55+vStr*0.95;
+    float maxR=2.95+vStr*1.15;
     if(vr<maxR*2.2){
      vec2 radV=dv/max(vr,0.001);
      vec2 tanV=vec2(-radV.y,radV.x);
      float angV=atan(dv.y,dv.x);
      float spinSign=(i==0)?1.0:-1.0;
      // Steep funnel slope pulling smoothly inward + 3-arm logarithmic cyclone spiral grooves!
-     float funnelFalloff=exp(-vr*vr/(maxR*maxR*0.42));
-     float spiralWave=sin(3.0*angV - spinSign*(vr*3.6 - t*4.8));
-     float spiralFine=sin(5.0*angV - spinSign*(vr*5.2 - t*6.4))*0.45;
+     float funnelFalloff=exp(-vr*vr/(maxR*maxR*0.46));
+     float spiralWave=sin(3.0*angV - spinSign*(vr*3.4 - t*5.2));
+     float spiralFine=sin(5.0*angV - spinSign*(vr*5.0 - t*6.8))*0.45;
      // Inward wall steepening + tangential vortex drag
-     float wallSlope=vr*exp(-vr*vr/(maxR*maxR*0.26))*1.85;
-     s+=(-radV*(wallSlope + spiralWave*0.28) + tanV*spinSign*(0.42 + 0.24*(spiralWave+spiralFine))*funnelFalloff)*vEnv;
+     float wallSlope=vr*exp(-vr*vr/(maxR*maxR*0.30))*2.15;
+     s+=(-radV*(wallSlope + spiralWave*0.34) + tanV*spinSign*(0.52 + 0.30*(spiralWave+spiralFine))*funnelFalloff)*vEnv;
      // Physically twist the reflected rainbow & moonlight down into the swirling hole!
-     vortexUVWarp+=tanV*spinSign*0.095*funnelFalloff*vEnv - radV*0.055*wallSlope*vEnv;
+     vortexUVWarp+=tanV*spinSign*0.13*funnelFalloff*vEnv - radV*0.075*wallSlope*vEnv;
      // Pitch-black abyssal cyclone eye right in the center of the funnel!
-     float eyeMask=exp(-vr*vr/(0.52+vStr*0.24))*vEnv;
-     vortexHole=max(vortexHole, clamp(eyeMask*1.28,0.0,0.96));
+     float eyeMask=exp(-vr*vr/(0.82+vStr*0.38))*vEnv;
+     vortexHole=max(vortexHole, clamp(eyeMask*1.38,0.0,0.98));
      // Liquid illuminated spiral wall & lip catching the prism & storm sheen!
-     float lipRing=exp(-pow(vr-(0.95+vStr*0.25),2.0)*2.6);
-     float armHighlight=smoothstep(0.15,0.95,spiralWave*0.5+0.5)*funnelFalloff*(1.0-eyeMask);
-     vortexRim+=(lipRing*0.65 + armHighlight*0.55)*vEnv;
+     float lipRing=exp(-pow(vr-(1.25+vStr*0.32),2.0)*2.1);
+     float armHighlight=smoothstep(0.10,0.92,spiralWave*0.5+0.5)*funnelFalloff*(1.0-eyeMask);
+     vortexRim+=(lipRing*0.85 + armHighlight*0.72)*vEnv;
     }
    }
   }
@@ -237,7 +237,7 @@ const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,text
   // Rolling ocean tide moonlight/prism crest sheen
   col+=mix(vec3(.18,.30,.48),ref*1.35+vec3(.10),0.62)*tideCrest*0.30;
   // Cyclone spiral wall sheen + deep abyssal whirlpool cavity
-  col+=mix(vec3(.38,.62,.92),ref*1.85+vec3(.18),0.65)*vortexRim*0.55;
+  col+=mix(vec3(.38,.62,.92),ref*1.85+vec3(.20),0.65)*vortexRim*0.78;
   col=mix(col, vec3(0.001,0.002,0.005), vortexHole);
   float glint=pow(max(dot(reflect(-view,n),normalize(vec3(-.3,.25,-1.))),0.),60.);
   col+=vec3(.5,.6,.75)*glint*(.12+f+uSizzle*.16+uTide*.12)*(1.0-vortexHole);
