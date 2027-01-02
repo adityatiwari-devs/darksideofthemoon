@@ -134,11 +134,6 @@ final class StormPrismWebView: NSView, WKNavigationDelegate {
         runJS(String(format: "window.updateSeaTide && window.updateSeaTide(%.3f);", clamped))
     }
 
-    func triggerSeaVortex(intensity: CGFloat) {
-        let clamped = min(max(intensity, 0.0), 1.0)
-        runJS(String(format: "window.triggerSeaVortex && window.triggerSeaVortex(%.3f);", clamped))
-    }
-
     func triggerGlassShimmer(_ intensity: CGFloat) {
         let clamped = min(max(intensity, 0.0), 1.0)
         runJS(String(format: "window.triggerGlassShimmer && window.triggerGlassShimmer(%.3f);", clamped))

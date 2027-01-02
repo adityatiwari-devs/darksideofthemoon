@@ -108,7 +108,6 @@ final class AudioBeatDetector: NSObject {
     var onWaterBeat: ((_ intensity: CGFloat) -> Void)?
     var onWaterSizzle: ((_ level: CGFloat) -> Void)?
     var onSeaTide: ((_ level: CGFloat) -> Void)?
-    var onSeaVortex: ((_ intensity: CGFloat) -> Void)?
     var onThunderPeak: ((_ intensity: CGFloat) -> Void)?
     var onGlassShimmer: ((_ intensity: CGFloat) -> Void)?
     var onEnergyUpdate: ((_ energy: CGFloat) -> Void)?
@@ -139,13 +138,11 @@ final class AudioBeatDetector: NSObject {
     private var lastEmittedSizzle: Float = 0.0
     private var smoothTide: Float = 0.0
     private var lastEmittedTide: Float = 0.0
-    private var vocalBreathCharge: Float = 0.0
     private var lastBeatTime: CFTimeInterval = 0
     private var lastWaterBeatTime: CFTimeInterval = 0
     private var lastSoundTime: CFTimeInterval = 0
     private var lastSizzleEmitTime: CFTimeInterval = 0
     private var lastTideEmitTime: CFTimeInterval = 0
-    private var lastVortexTime: CFTimeInterval = 0
     private var lastThunderTime: CFTimeInterval = 0
     private var lastShimmerTime: CFTimeInterval = 0
     private var lastEnergyEmitTime: CFTimeInterval = 0
@@ -184,10 +181,8 @@ final class AudioBeatDetector: NSObject {
             self.avgHighPitch = 0.002
             self.smoothSizzle = 0.0
             self.smoothTide = 0.0
-            self.vocalBreathCharge = 0.0
             self.lastBeatTime = 0
             self.lastWaterBeatTime = 0
-            self.lastVortexTime = 0
             self.startCoreAudioTap()
         }
     }
@@ -458,26 +453,6 @@ final class AudioBeatDetector: NSObject {
             let td = CGFloat(smoothTide)
             DispatchQueue.main.async { [weak self] in
                 self?.onSeaTide?(td)
-            }
-        }
-
-        // 1d. Swirling Sea Cyclone / Whirlpool Hole -> triggers when a soaring high-pitch vocal holds on top of their breath!
-        // Requires BOTH strong vocal mid presence AND sustained elevated high-pitch harmonics (distinguishes soaring vocals from brief cymbal ticks!)
-        let vocalHighPeak = highPitchRMS > max(avgHighPitch * 1.42, 0.028) && punchRMS > max(slowPunchAvg * 1.05, 0.018)
-        let soaringBelt = highPitchRMS > max(avgHighPitch * 1.78, 0.042) && avgEnergy > 0.020
-        if vocalHighPeak || soaringBelt {
-            let boost: Float = soaringBelt ? 0.14 : 0.085
-            vocalBreathCharge = min(1.0, vocalBreathCharge + boost)
-        } else {
-            vocalBreathCharge = max(0.0, vocalBreathCharge - 0.035)
-        }
-        if vocalBreathCharge >= 0.62 && (now - lastVortexTime) > 4.8 {
-            lastVortexTime = now
-            let vStrength = CGFloat(min(1.0, max(0.55, (highPitchRMS / max(avgHighPitch, 0.022)) * 0.48)))
-            vocalBreathCharge = 0.0
-            writeAudioLog(String(format: "SEA_VORTEX (HIGH_VOCAL_BREATH) str=%.2f hi=%.4f/avg=%.4f punch=%.4f", vStrength, highPitchRMS, avgHighPitch, punchRMS))
-            DispatchQueue.main.async { [weak self] in
-                self?.onSeaVortex?(vStrength)
             }
         }
 
@@ -1780,12 +1755,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self, !self.isPaused, !self.isDesktopCovered, self.beatShakeEnabled else { return }
             for sv in self.stormViews {
                 sv.updateSeaTide(level)
-            }
-        }
-        beatDetector.onSeaVortex = { [weak self] intensity in
-            guard let self = self, !self.isPaused, !self.isDesktopCovered, self.beatShakeEnabled else { return }
-            for sv in self.stormViews {
-                sv.triggerSeaVortex(intensity: intensity)
             }
         }
         beatDetector.onThunderPeak = { [weak self] intensity in
