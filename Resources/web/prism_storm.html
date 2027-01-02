@@ -85,7 +85,7 @@ function whiteBeam(){beam.forEach(m=>{scene.remove(m);m.geometry.dispose()});
  beam=[poly([s.clone().sub(perp),P.clone().sub(perp),P.clone().add(perp),s.clone().sub(perp),P.clone().add(perp),s.clone().add(perp)],0xf4f6ff,1,2),halo(s,P,.14,0xffffff,.5),halo(s,P,.5,0xbfd4ff,.15)]}
 whiteBeam();
 
-// ---- water over the moon (every-beat shockwave ripples + high-note/guitar sizzle!) ----
+// ---- water over the moon (every-beat ripples + rolling tides + smooth capillary waves + soaring-vocal sea cyclones!) ----
 const U={t:{value:0},f:{value:0},fall:{value:0},wind:{value:.12},len:{value:.24},amt:{value:.6},swirl:{value:0},gust:{value:0},drift:{value:0}};
 const SHOCK_SLOTS = 8;
 const shockRings = Array.from({ length: SHOCK_SLOTS }, () => new T.Vector3(-100, 0, 0));
@@ -106,14 +106,52 @@ function emitShockwave(strength, minGapMs = 70) {
   shockCursor = (shockCursor + 1) % SHOCK_SLOTS;
 }
 
+// Swirling sea cyclone / whirlpool holes spawned on soaring high-pitch vocal climaxes!
+// Each vec4 = (centerX, centerZ, spawnTime, strength)
+const VORTEX_SLOTS = 2;
+const seaVortices = [new T.Vector4(0, 0, -100, 0), new T.Vector4(0, 0, -100, 0)];
+let vortexCursor = 0;
+let lastVortexSide = 1;
+function spawnSeaVortex(strength) {
+  const s = Math.min(1.0, Math.max(0.45, Number(strength) || 0.75));
+  // Place visibly on the open sea in front/flanks of the current camera, clear of the pyramid base (r >= 4.4)
+  const fwd = new T.Vector3(0, 0, -1).applyQuaternion(cam.quaternion).setY(0).normalize();
+  const right = new T.Vector3(1, 0, 0).applyQuaternion(cam.quaternion).setY(0).normalize();
+  lastVortexSide = -lastVortexSide;
+  const distFromCam = 6.4 + Math.random() * 3.6;
+  const lateral = lastVortexSide * (2.6 + Math.random() * 2.8);
+  const pos = cam.position.clone().addScaledVector(fwd, distFromCam).addScaledVector(right, lateral);
+  // Ensure it stays clear outside the pyramid's footprint so the hole opens dramatically beside it
+  const radFromOrigin = Math.hypot(pos.x, pos.z);
+  if (radFromOrigin < 4.5) {
+    const push = 4.6 / Math.max(radFromOrigin, 0.01);
+    pos.x *= push;
+    pos.z *= push;
+  }
+  seaVortices[vortexCursor].set(pos.x, pos.z, U.t.value, s);
+  vortexCursor = (vortexCursor + 1) % VORTEX_SLOTS;
+}
+
 const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,textureHeight:1024,clipBias:.003,shader:{
- uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},t:{value:0},f:{value:0},amt:{value:.6},gust:{value:0},uSizzle:{value:0},uShock:{value:shockRings}},
+ uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},t:{value:0},f:{value:0},amt:{value:.6},gust:{value:0},uSizzle:{value:0},uTide:{value:0},uShock:{value:shockRings},uVortex:{value:seaVortices}},
  vertexShader:'uniform mat4 textureMatrix;varying vec4 r;varying vec3 w;void main(){r=textureMatrix*vec4(position,1.);w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}',
- fragmentShader:`uniform sampler2D tDiffuse;uniform float t,f,amt,gust,uSizzle;uniform vec3 uShock[8];varying vec4 r;varying vec3 w;
+ fragmentShader:`uniform sampler2D tDiffuse;uniform float t,f,amt,gust,uSizzle,uTide;uniform vec3 uShock[8];uniform vec4 uVortex[2];varying vec4 r;varying vec3 w;
  float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);}
  void main(){vec2 p=w.xz,s=vec2(0.);float dist=length(cameraPosition-w),rad=length(p);
   float q=1.6,amp=.045,ang=.3;
   for(int i=0;i<6;i++){vec2 d=vec2(cos(ang),sin(ang));s+=d*amp*cos(dot(d,p)*q+t*sqrt(q*4.)+2.*h(vec2(float(i))));q*=1.55;amp*=.78;ang+=2.4;}
+  // Broad rolling deep-sea tidal swells during rich musical builds & choruses!
+  float tideCrest=0.;
+  if(uTide>.01){
+   float ta=uTide*0.18;
+   vec2 td1=vec2(0.84,0.54), td2=vec2(-0.42,0.91), td3=vec2(0.96,-0.28);
+   float ph1=dot(td1,p)*0.42 - t*0.85;
+   float ph2=dot(td2,p)*0.68 - t*1.18 + 1.4;
+   float ph3=dot(td3,p)*0.28 - t*0.58 + 2.7;
+   s+=td1*cos(ph1)*ta*0.85 + td2*cos(ph2)*ta*0.55 + td3*cos(ph3)*ta*0.70;
+   float crestWave=max(0.,sin(ph1))*0.6 + max(0.,sin(ph2))*0.4;
+   tideCrest=pow(crestWave,2.6)*uTide/(1.+dist*0.03);
+  }
   vec2 g=p*2.2,c=floor(g);
   for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){vec2 k=c+vec2(i,j);float age=fract(t*.9+h(k));
    vec2 v=g-k-vec2(h(k+3.),h(k+7.));float d=length(v),x=d-age*.9;
@@ -148,17 +186,61 @@ const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,text
     wang+=1.52;
    }
   }
+  // Swirling Sea Cyclone / Whirlpool Holes (triggered on soaring high-pitch vocal climaxes!)
+  float vortexHole=0.;
+  float vortexRim=0.;
+  vec2 vortexUVWarp=vec2(0.);
+  for(int i=0;i<2;i++){
+   float vAge=t-uVortex[i].z;
+   float vStr=uVortex[i].w;
+   if(vAge>=0.&&vAge<7.8&&vStr>.01){
+    // Smooth open (1.3s) -> deep swirling hold -> smooth heal back into the ocean (2.8s)
+    float openEnv=smoothstep(0.0,1.3,vAge);
+    float closeEnv=1.0-smoothstep(5.0,7.8,vAge);
+    float vEnv=openEnv*closeEnv*vStr;
+    vec2 dv=p-uVortex[i].xy;
+    float vr=length(dv);
+    float maxR=2.55+vStr*0.95;
+    if(vr<maxR*2.2){
+     vec2 radV=dv/max(vr,0.001);
+     vec2 tanV=vec2(-radV.y,radV.x);
+     float angV=atan(dv.y,dv.x);
+     float spinSign=(i==0)?1.0:-1.0;
+     // Steep funnel slope pulling smoothly inward + 3-arm logarithmic cyclone spiral grooves!
+     float funnelFalloff=exp(-vr*vr/(maxR*maxR*0.42));
+     float spiralWave=sin(3.0*angV - spinSign*(vr*3.6 - t*4.8));
+     float spiralFine=sin(5.0*angV - spinSign*(vr*5.2 - t*6.4))*0.45;
+     // Inward wall steepening + tangential vortex drag
+     float wallSlope=vr*exp(-vr*vr/(maxR*maxR*0.26))*1.85;
+     s+=(-radV*(wallSlope + spiralWave*0.28) + tanV*spinSign*(0.42 + 0.24*(spiralWave+spiralFine))*funnelFalloff)*vEnv;
+     // Physically twist the reflected rainbow & moonlight down into the swirling hole!
+     vortexUVWarp+=tanV*spinSign*0.095*funnelFalloff*vEnv - radV*0.055*wallSlope*vEnv;
+     // Pitch-black abyssal cyclone eye right in the center of the funnel!
+     float eyeMask=exp(-vr*vr/(0.52+vStr*0.24))*vEnv;
+     vortexHole=max(vortexHole, clamp(eyeMask*1.28,0.0,0.96));
+     // Liquid illuminated spiral wall & lip catching the prism & storm sheen!
+     float lipRing=exp(-pow(vr-(0.95+vStr*0.25),2.0)*2.6);
+     float armHighlight=smoothstep(0.15,0.95,spiralWave*0.5+0.5)*funnelFalloff*(1.0-eyeMask);
+     vortexRim+=(lipRing*0.65 + armHighlight*0.55)*vEnv;
+    }
+   }
+  }
   s*=(1.+abs(gust)*2.2)/(1.+dist*.035);
   vec3 n=normalize(vec3(-s.x,1.,-s.y)),view=normalize(cameraPosition-w);
   float fr=.04+.96*pow(1.-max(dot(n,view),0.),5.);
-  vec2 uv=r.xy/r.w+s*vec2(.12,.3);
+  vec2 uv=r.xy/r.w+s*vec2(.12,.3)+vortexUVWarp;
   vec3 ref=vec3(0.);for(int i=-2;i<=2;i++)ref+=texture2D(tDiffuse,uv+vec2(0.,float(i)*.004)).rgb*.2;
   vec3 sky=vec3(.02,.03,.045)+vec3(.3,.36,.5)*f;
   vec3 col=vec3(.002,.006,.01)+ref*min(1.,fr*2.+.22)+sky*fr*2.;
   // Subtle shimmering wavefront crest picking up reflected rainbow & storm light
   col+=mix(vec3(.35,.55,.88),ref*1.65+vec3(.22),0.68)*shockGlow*0.42;
+  // Rolling ocean tide moonlight/prism crest sheen
+  col+=mix(vec3(.18,.30,.48),ref*1.35+vec3(.10),0.62)*tideCrest*0.30;
+  // Cyclone spiral wall sheen + deep abyssal whirlpool cavity
+  col+=mix(vec3(.38,.62,.92),ref*1.85+vec3(.18),0.65)*vortexRim*0.55;
+  col=mix(col, vec3(0.001,0.002,0.005), vortexHole);
   float glint=pow(max(dot(reflect(-view,n),normalize(vec3(-.3,.25,-1.))),0.),60.);
-  col+=vec3(.5,.6,.75)*glint*(.12+f+uSizzle*.16);
+  col+=vec3(.5,.6,.75)*glint*(.12+f+uSizzle*.16+uTide*.12)*(1.0-vortexHole);
   gl_FragColor=vec4(mix(col,vec3(.012,.015,.02)+vec3(.1,.12,.18)*f,smoothstep(14.,50.,length(p))),1.);}`}});
 water.rotation.x=-Math.PI/2;water.position.y=H*.025;scene.add(water);
 
@@ -1406,6 +1488,8 @@ const _shakeFwd = new T.Vector3();
 let glassShimmer = 0.0;
 let targetWaterSizzle = 0.0;
 let smoothWaterSizzle = 0.0;
+let targetSeaTide = 0.0;
+let smoothSeaTide = 0.0;
 window.triggerGlassShimmer = function(intensity) {
   const v = Math.min(1.0, Math.max(0.0, Number(intensity) || 0));
   glassShimmer = Math.min(1.0, Math.max(glassShimmer, v));
@@ -1419,6 +1503,14 @@ window.triggerWaterRipple = function(intensity) {
 
 window.updateWaterSizzle = function(level) {
   targetWaterSizzle = Math.min(1.0, Math.max(0.0, Number(level) || 0));
+};
+
+window.updateSeaTide = function(level) {
+  targetSeaTide = Math.min(1.0, Math.max(0.0, Number(level) || 0));
+};
+
+window.triggerSeaVortex = function(intensity) {
+  spawnSeaVortex(intensity);
 };
 
 window.triggerBeatShake = function(intensity) {
@@ -1589,11 +1681,18 @@ function renderFrame(now) {
     R.setClearColor(prevClear, prevClearAlpha);
   }
 
-  // Smooth high-note/guitar water sizzle (snappy attack, liquid decay!)
+  // Smooth high-note/guitar capillary waves + rolling sea tides
   const sizzleRate = targetWaterSizzle > smoothWaterSizzle ? 16.0 : 5.5;
   smoothWaterSizzle += (targetWaterSizzle - smoothWaterSizzle) * Math.min(1.0, dt * sizzleRate);
   if (targetWaterSizzle < 0.005 && smoothWaterSizzle < 0.005) smoothWaterSizzle = 0.0;
   water.material.uniforms.uSizzle.value = smoothWaterSizzle;
+
+  const tideRate = targetSeaTide > smoothSeaTide ? 2.4 : 1.1;
+  smoothSeaTide += (targetSeaTide - smoothSeaTide) * Math.min(1.0, dt * tideRate);
+  if (targetSeaTide < 0.005 && smoothSeaTide < 0.005) smoothSeaTide = 0.0;
+  water.material.uniforms.uTide.value = smoothSeaTide;
+  // Subtle physical sea-level rise & fall around the pyramid base during heavy tidal swells!
+  water.position.y = H * 0.025 + Math.sin(U.t.value * 0.62) * 0.065 * smoothSeaTide;
 
   // Sync Liquid Glass shader uniforms
   glassShimmer = Math.max(0.0, glassShimmer - dt * 6.8);
