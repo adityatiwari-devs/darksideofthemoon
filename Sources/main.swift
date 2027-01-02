@@ -105,6 +105,8 @@ enum NeonTheme: String, CaseIterable {
 
 final class AudioBeatDetector: NSObject {
     var onBeatDrop: ((_ intensity: CGFloat) -> Void)?
+    var onWaterBeat: ((_ intensity: CGFloat) -> Void)?
+    var onWaterSizzle: ((_ level: CGFloat) -> Void)?
     var onThunderPeak: ((_ intensity: CGFloat) -> Void)?
     var onGlassShimmer: ((_ intensity: CGFloat) -> Void)?
     var onEnergyUpdate: ((_ energy: CGFloat) -> Void)?
@@ -124,13 +126,19 @@ final class AudioBeatDetector: NSObject {
     private var midPassState: Float = 0
     private var highPassLPState: Float = 0
     private var avgEnergy: Float = 0.002
+    private var waterAvgEnergy: Float = 0.002
     private var avgBass: Float = 0.002
     private var avgHighPitch: Float = 0.002
     private var slowBassAvg: Float = 0.002
     private var slowPunchAvg: Float = 0.002
     private var recentBeatActivity: Float = 0.0
     private var smoothStormLevel: Float = 0.0
+    private var smoothSizzle: Float = 0.0
+    private var lastEmittedSizzle: Float = 0.0
     private var lastBeatTime: CFTimeInterval = 0
+    private var lastWaterBeatTime: CFTimeInterval = 0
+    private var lastSoundTime: CFTimeInterval = 0
+    private var lastSizzleEmitTime: CFTimeInterval = 0
     private var lastThunderTime: CFTimeInterval = 0
     private var lastShimmerTime: CFTimeInterval = 0
     private var lastEnergyEmitTime: CFTimeInterval = 0
@@ -162,6 +170,14 @@ final class AudioBeatDetector: NSObject {
             guard !self.isRunning else { return }
             self.isRunning = true
             self.receivedNonZeroAudio = false
+            // Reset envelopes cleanly on start/resume so initial beats trigger immediately!
+            self.avgEnergy = 0.002
+            self.waterAvgEnergy = 0.002
+            self.avgBass = 0.002
+            self.avgHighPitch = 0.002
+            self.smoothSizzle = 0.0
+            self.lastBeatTime = 0
+            self.lastWaterBeatTime = 0
             self.startCoreAudioTap()
         }
     }
@@ -350,7 +366,33 @@ final class AudioBeatDetector: NSObject {
 
         let now = CACurrentMediaTime()
 
-        // 1. Selective punchy beats -> damped 3D camera shake + ocean shockwave (lower frequency so lyrics stay effortless to read!)
+        // Detect fresh musical onset after silence (> 1.0s quiet) so initial opening beats NEVER get missed!
+        let wasSilent = (now - lastSoundTime) > 1.0
+        if combinedRMS > 0.010 || highPitchRMS > 0.008 {
+            lastSoundTime = now
+        }
+        if wasSilent && combinedRMS > 0.014 {
+            avgEnergy = min(avgEnergy, 0.008)
+            waterAvgEnergy = min(waterAvgEnergy, 0.008)
+            avgBass = min(avgBass, 0.006)
+        }
+
+        // 0. EVERY BEAT counts on the ocean water! (Fast 0.16s cooldown + low floor catches intro kicks, snares & every beat without shaking lyrics!)
+        let waterBeatThreshold = max(waterAvgEnergy * 1.24, 0.018)
+        let bassWaterHit = bassRMS > max(avgBass * 1.28, 0.013)
+        let freshOnsetHit = wasSilent && combinedRMS > 0.015
+        if (freshOnsetHit || combinedRMS > waterBeatThreshold || bassWaterHit) && (now - lastWaterBeatTime) > 0.16 {
+            lastWaterBeatTime = now
+            let ratio = (combinedRMS - waterAvgEnergy) / max(waterAvgEnergy, 0.016)
+            let baseStrength = min(max(ratio * 0.48 + combinedRMS * 2.1, 0.0), 1.0)
+            let waterIntensity = CGFloat(min(1.0, max(freshOnsetHit ? 0.48 : 0.24, baseStrength)))
+            DispatchQueue.main.async { [weak self] in
+                self?.onWaterBeat?(waterIntensity)
+            }
+        }
+        waterAvgEnergy = waterAvgEnergy * 0.86 + combinedRMS * 0.14
+
+        // 1. Selective punchy beats -> damped 3D camera & lyric shake (kept calm so lyrics stay easy to read!)
         let dropThreshold = max(avgEnergy * 1.78, 0.068)
         if combinedRMS > dropThreshold && (now - lastBeatTime) > 0.46 {
             lastBeatTime = now
@@ -367,6 +409,30 @@ final class AudioBeatDetector: NSObject {
                 DispatchQueue.main.async { [weak self] in
                     self?.onBeatDrop?(intensity)
                 }
+            }
+        }
+
+        // 1b. High notes & guitar harmonics -> sizzle the ocean water up! (~18 Hz responsive feed)
+        let hiFloor: Float = 0.012
+        let hiSustained = min(max((highPitchRMS - hiFloor) / 0.075, 0.0), 1.0)
+        let hiSurge = highPitchRMS > max(avgHighPitch * 1.15, 0.014)
+            ? min(max((highPitchRMS - avgHighPitch) / max(avgHighPitch, 0.015) * 0.72, 0.0), 1.0)
+            : 0.0
+        // Bright ratio boost: when high notes / electric guitar solos dominate relative to sub-bass!
+        let brightnessBoost = min(max((highPitchRMS / max(bassRMS + 0.018, 0.018) - 0.55) * 0.65, 0.0), 0.55)
+        let rawSizzle = min(1.0, max(hiSustained * (0.75 + brightnessBoost), hiSurge))
+        if rawSizzle > smoothSizzle {
+            smoothSizzle = smoothSizzle * 0.55 + rawSizzle * 0.45
+        } else {
+            smoothSizzle = smoothSizzle * 0.84 + rawSizzle * 0.16
+        }
+        if smoothSizzle < 0.012 { smoothSizzle = 0.0 }
+        if (now - lastSizzleEmitTime) > 0.055 && (smoothSizzle > 0.012 || lastEmittedSizzle > 0.0) {
+            lastSizzleEmitTime = now
+            lastEmittedSizzle = smoothSizzle
+            let szLevel = CGFloat(smoothSizzle)
+            DispatchQueue.main.async { [weak self] in
+                self?.onWaterSizzle?(szLevel)
             }
         }
 
@@ -823,8 +889,10 @@ final class MusicLyricsEngine {
     var onPhraseUpdate: ((_ payloadJSON: String, _ trackInfo: String, _ visible: Bool) -> Void)?
 
     private var timer: Timer?
+    private let cacheLock = NSLock()
     private var lyricsCache: [String: [LyricLine]] = [:]
     private var inFlightKeys: Set<String> = []
+    private var trackFirstSeen: [String: CFTimeInterval] = [:]
     private var isEnabled: Bool = true
     private var isSuspended: Bool = false
     private var isPollInFlight: Bool = false
@@ -832,6 +900,18 @@ final class MusicLyricsEngine {
     private var lastEmittedLine: String = ""
     private(set) var isPlayingMusic: Bool = false
     private(set) var currentTrackIsFast: Bool = false
+
+    private static var diskCacheDir: URL {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/LiveVideoWallpaper/lyrics_cache")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func diskCacheURL(for cacheKey: String) -> URL {
+        let digest = SHA256.hash(data: Data(cacheKey.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        return diskCacheDir.appendingPathComponent("\(digest).lrc")
+    }
 
     func start() {
         isSuspended = false
@@ -949,19 +1029,42 @@ final class MusicLyricsEngine {
             let key = "\(active.artist.lowercased())|\(active.title.lowercased())"
             let trackInfo = "♪  \(active.title) — \(active.artist)  (\(active.sourceApp))"
 
-            if let lines = self.lyricsCache[key] {
+            self.cacheLock.lock()
+            var cachedLines = self.lyricsCache[key]
+            if self.trackFirstSeen[key] == nil {
+                self.trackFirstSeen[key] = CACurrentMediaTime()
+            }
+            let seenSince = CACurrentMediaTime() - (self.trackFirstSeen[key] ?? CACurrentMediaTime())
+            self.cacheLock.unlock()
+
+            // Instant < 1ms on-disk LRC cache hit -> NEVER misses first initial lyrics!
+            if cachedLines == nil {
+                let diskURL = Self.diskCacheURL(for: key)
+                if let rawLRC = try? String(contentsOf: diskURL, encoding: .utf8), !rawLRC.isEmpty {
+                    let parsed = self.parseLRC(rawLRC)
+                    self.cacheLock.lock()
+                    self.lyricsCache[key] = parsed
+                    self.cacheLock.unlock()
+                    cachedLines = parsed
+                }
+            }
+
+            if let lines = cachedLines {
                 self.emitLine(trackKey: key, position: active.position, lines: lines, trackInfo: trackInfo, fallbackTitle: active.title)
             } else {
                 self.fetchSyncedLyrics(artist: active.artist, title: active.title, cacheKey: key)
-                let changed = (active.title != self.lastEmittedLine)
-                self.lastEmittedLine = active.title
-                DispatchQueue.main.async {
-                    self.onUpdate?(active.title, trackInfo, true, changed, false)
-                }
-                let fallbackWords = Self.spreadWholeWords(text: active.title, start: max(0, active.position - 0.1), duration: 4.0)
-                let payload = LyricPhrasePayload(trackKey: key, phraseId: 999999, words: fallbackWords, lineEnd: active.position + 10.0, songPos: active.position, isPlaying: true, visible: true)
-                if let data = try? JSONEncoder().encode(payload), let json = String(data: data, encoding: .utf8) {
-                    DispatchQueue.main.async { self.onPhraseUpdate?(json, trackInfo, true) }
+                // Brief 0.45s grace before showing song title fallback so fast fetches jump straight to lyric #0!
+                if seenSince >= 0.45 {
+                    let changed = (active.title != self.lastEmittedLine)
+                    self.lastEmittedLine = active.title
+                    DispatchQueue.main.async {
+                        self.onUpdate?(active.title, trackInfo, true, changed, false)
+                    }
+                    let fallbackWords = Self.spreadWholeWords(text: active.title, start: max(0, active.position - 0.1), duration: 4.0)
+                    let payload = LyricPhrasePayload(trackKey: key, phraseId: 999999, words: fallbackWords, lineEnd: active.position + 10.0, songPos: active.position, isPlaying: true, visible: true)
+                    if let data = try? JSONEncoder().encode(payload), let json = String(data: data, encoding: .utf8) {
+                        DispatchQueue.main.async { self.onPhraseUpdate?(json, trackInfo, true) }
+                    }
                 }
             }
             // Playing smoothly: poll at crisp 0.25s via fast in-process NSAppleScript (paused to 0% when desktop is covered!)
@@ -1022,37 +1125,96 @@ final class MusicLyricsEngine {
     }
 
     private func fetchSyncedLyrics(artist: String, title: String, cacheKey: String) {
-        if inFlightKeys.contains(cacheKey) { return }
+        cacheLock.lock()
+        if inFlightKeys.contains(cacheKey) {
+            cacheLock.unlock()
+            return
+        }
         inFlightKeys.insert(cacheKey)
+        cacheLock.unlock()
 
-        let cleanTitle = title.replacingOccurrences(of: #"\s*[\(\[].*?[\)\]]"#, with: "", options: .regularExpression)
+        // Strip parentheticals, brackets, and "- From ..." / "- Remastered" suffixes for better matching
+        let cleanTitle = title
+            .replacingOccurrences(of: #"\s*[\(\[].*?[\)\]]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+-\s+(From|Remaster|Radio|Bonus|Deluxe|Live|Acoustic|Version).*$"#, with: "", options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = cleanTitle.isEmpty ? title : cleanTitle
+        let primaryArtist = artist
+            .components(separatedBy: CharacterSet(charactersIn: ",&"))
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? artist
+
+        let finishFetch: ([LyricLine], String?) -> Void = { [weak self] parsed, rawLRC in
+            guard let self = self else { return }
+            if let lrc = rawLRC, !parsed.isEmpty {
+                try? lrc.write(to: Self.diskCacheURL(for: cacheKey), atomically: true, encoding: .utf8)
+            }
+            self.cacheLock.lock()
+            self.lyricsCache[cacheKey] = parsed
+            self.inFlightKeys.remove(cacheKey)
+            self.cacheLock.unlock()
+            // Immediately emit synced lyrics on arrival instead of waiting for the next poll!
+            DispatchQueue.main.async { [weak self] in
+                self?.pollNowPlaying()
+            }
+        }
+
+        let runSearchFallback: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            var sComps = URLComponents(string: "https://lrclib.net/api/search")!
+            sComps.queryItems = [
+                URLQueryItem(name: "q", value: "\(effectiveTitle) \(primaryArtist)")
+            ]
+            guard let sURL = sComps.url else {
+                finishFetch([], nil)
+                return
+            }
+            var sReq = URLRequest(url: sURL, timeoutInterval: 6)
+            sReq.setValue("LiveVideoWallpaper/2.0 (macOS)", forHTTPHeaderField: "User-Agent")
+            URLSession.shared.dataTask(with: sReq) { data, _, _ in
+                if let data = data,
+                   let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                    for item in arr {
+                        if let synced = item["syncedLyrics"] as? String, !synced.isEmpty {
+                            let parsed = self.parseLRC(synced)
+                            if !parsed.isEmpty {
+                                finishFetch(parsed, synced)
+                                return
+                            }
+                        }
+                    }
+                }
+                finishFetch([], nil)
+            }.resume()
+        }
 
         var comps = URLComponents(string: "https://lrclib.net/api/get")!
         comps.queryItems = [
-            URLQueryItem(name: "artist_name", value: artist),
-            URLQueryItem(name: "track_name", value: cleanTitle.isEmpty ? title : cleanTitle)
+            URLQueryItem(name: "artist_name", value: primaryArtist),
+            URLQueryItem(name: "track_name", value: effectiveTitle)
         ]
 
         guard let url = comps.url else {
-            inFlightKeys.remove(cacheKey)
+            runSearchFallback()
             return
         }
 
-        var req = URLRequest(url: url, timeoutInterval: 8)
-        req.setValue("LiveVideoWallpaper/1.4 (macOS)", forHTTPHeaderField: "User-Agent")
+        var req = URLRequest(url: url, timeoutInterval: 6)
+        req.setValue("LiveVideoWallpaper/2.0 (macOS)", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
             guard let self = self else { return }
-            defer { self.inFlightKeys.remove(cacheKey) }
-
-            var parsed: [LyricLine] = []
             if let data = data,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let synced = json["syncedLyrics"] as? String {
-                parsed = self.parseLRC(synced)
+               let synced = json["syncedLyrics"] as? String, !synced.isEmpty {
+                let parsed = self.parseLRC(synced)
+                if !parsed.isEmpty {
+                    finishFetch(parsed, synced)
+                    return
+                }
             }
-            self.lyricsCache[cacheKey] = parsed
+            // /api/get missed (common for Hindi/Bollywood multi-artist tracks!) -> search fallback!
+            runSearchFallback()
         }.resume()
     }
 
@@ -1145,10 +1307,15 @@ final class MusicLyricsEngine {
             return
         }
 
-        let t = position + 0.18
+        // Slightly generous 0.26s lead-in so first initial lyrics start materializing right on the first syllable!
+        let t = position + 0.26
         var activeIdx = -1
         for (i, line) in lines.enumerated() {
             if line.time <= t { activeIdx = i } else { break }
+        }
+        // If lyric #0 is about to start (< 1.2s away), skip flashing the song title so lyric #0 is NEVER clipped!
+        if activeIdx == -1, let firstTime = lines.first?.time, (firstTime - position) < 1.2 {
+            activeIdx = 0
         }
 
         let currText = activeIdx >= 0 ? lines[activeIdx].text : "♪  \(fallbackTitle)"
@@ -1158,7 +1325,8 @@ final class MusicLyricsEngine {
         var isFast = false
         var lineDuration = 3.8
         var lineStart = position
-        var lineEnd = position + 3.8
+        // When showing song title during instrumental intro (activeIdx == -1), hold cleanly until right before lyric #0!
+        var lineEnd = (lines.first?.time ?? (position + 4.5))
         if activeIdx >= 0 {
             lineStart = lines[activeIdx].time
             if activeIdx + 1 < lines.count {
@@ -1180,7 +1348,9 @@ final class MusicLyricsEngine {
         } else if activeIdx >= 0 {
             words = Self.spreadWholeWords(text: currText, start: lineStart, duration: lineDuration)
         } else {
-            words = Self.spreadWholeWords(text: fallbackTitle, start: max(0, position - 0.1), duration: 3.5)
+            // Show song name quickly & cleanly during instrumental intro, fading out right before lyric #0 starts
+            let introSpan = min(max(lineEnd - position - 0.35, 0.8), 2.8)
+            words = Self.spreadWholeWords(text: fallbackTitle, start: max(0, position - 0.15), duration: introSpan)
         }
 
         let payload = LyricPhrasePayload(
@@ -1548,6 +1718,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         beatDetector.onBeatDrop = { [weak self] intensity in
             self?.triggerBeatShake(intensity: intensity)
+        }
+        beatDetector.onWaterBeat = { [weak self] intensity in
+            guard let self = self, !self.isPaused, !self.isDesktopCovered, self.beatShakeEnabled else { return }
+            for sv in self.stormViews {
+                sv.triggerWaterRipple(intensity: intensity)
+            }
+        }
+        beatDetector.onWaterSizzle = { [weak self] level in
+            guard let self = self, !self.isPaused, !self.isDesktopCovered, self.beatShakeEnabled else { return }
+            for sv in self.stormViews {
+                sv.updateWaterSizzle(level)
+            }
         }
         beatDetector.onThunderPeak = { [weak self] intensity in
             guard let self = self, !self.isPaused else { return }

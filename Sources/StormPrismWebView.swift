@@ -119,6 +119,16 @@ final class StormPrismWebView: NSView, WKNavigationDelegate {
         runJS(String(format: "window.triggerBeatShake && window.triggerBeatShake(%.3f);", clamped))
     }
 
+    func triggerWaterRipple(intensity: CGFloat) {
+        let clamped = min(max(intensity, 0.0), 1.0)
+        runJS(String(format: "window.triggerWaterRipple && window.triggerWaterRipple(%.3f);", clamped))
+    }
+
+    func updateWaterSizzle(_ level: CGFloat) {
+        let clamped = min(max(level, 0.0), 1.0)
+        runJS(String(format: "window.updateWaterSizzle && window.updateWaterSizzle(%.3f);", clamped))
+    }
+
     func triggerGlassShimmer(_ intensity: CGFloat) {
         let clamped = min(max(intensity, 0.0), 1.0)
         runJS(String(format: "window.triggerGlassShimmer && window.triggerGlassShimmer(%.3f);", clamped))

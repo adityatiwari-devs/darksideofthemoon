@@ -85,22 +85,31 @@ function whiteBeam(){beam.forEach(m=>{scene.remove(m);m.geometry.dispose()});
  beam=[poly([s.clone().sub(perp),P.clone().sub(perp),P.clone().add(perp),s.clone().sub(perp),P.clone().add(perp),s.clone().add(perp)],0xf4f6ff,1,2),halo(s,P,.14,0xffffff,.5),halo(s,P,.5,0xbfd4ff,.15)]}
 whiteBeam();
 
-// ---- water over the moon (with expanding bass-drop shockwave ripples radiating from the pyramid base!) ----
+// ---- water over the moon (every-beat shockwave ripples + high-note/guitar sizzle!) ----
 const U={t:{value:0},f:{value:0},fall:{value:0},wind:{value:.12},len:{value:.24},amt:{value:.6},swirl:{value:0},gust:{value:0},drift:{value:0}};
-const SHOCK_SLOTS = 3;
-const shockRings = [new T.Vector3(-100, 0, 0), new T.Vector3(-100, 0, 0), new T.Vector3(-100, 0, 0)];
+const SHOCK_SLOTS = 8;
+const shockRings = Array.from({ length: SHOCK_SLOTS }, () => new T.Vector3(-100, 0, 0));
 let shockCursor = 0;
-function emitShockwave(strength) {
+let lastShockWallMs = 0;
+function emitShockwave(strength, minGapMs = 70) {
   const s = Math.min(1.0, Math.max(0.0, strength));
-  if (s < 0.20) return;
+  if (s < 0.14) return;
+  const nowMs = performance.now();
+  if ((nowMs - lastShockWallMs) < minGapMs) {
+    // Boost the most recent ring if a heavier drop lands right on top of a water beat
+    const prevIdx = (shockCursor + SHOCK_SLOTS - 1) % SHOCK_SLOTS;
+    if (s > shockRings[prevIdx].y) shockRings[prevIdx].y = s;
+    return;
+  }
+  lastShockWallMs = nowMs;
   shockRings[shockCursor].set(U.t.value, s, 0);
   shockCursor = (shockCursor + 1) % SHOCK_SLOTS;
 }
 
 const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,textureHeight:1024,clipBias:.003,shader:{
- uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},t:{value:0},f:{value:0},amt:{value:.6},gust:{value:0},uShock:{value:shockRings}},
+ uniforms:{color:{value:null},tDiffuse:{value:null},textureMatrix:{value:null},t:{value:0},f:{value:0},amt:{value:.6},gust:{value:0},uSizzle:{value:0},uShock:{value:shockRings}},
  vertexShader:'uniform mat4 textureMatrix;varying vec4 r;varying vec3 w;void main(){r=textureMatrix*vec4(position,1.);w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}',
- fragmentShader:`uniform sampler2D tDiffuse;uniform float t,f,amt,gust;uniform vec3 uShock[3];varying vec4 r;varying vec3 w;
+ fragmentShader:`uniform sampler2D tDiffuse;uniform float t,f,amt,gust,uSizzle;uniform vec3 uShock[8];varying vec4 r;varying vec3 w;
  float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);}
  void main(){vec2 p=w.xz,s=vec2(0.);float dist=length(cameraPosition-w),rad=length(p);
   float q=1.6,amp=.045,ang=.3;
@@ -109,20 +118,47 @@ const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,text
   for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){vec2 k=c+vec2(i,j);float age=fract(t*.9+h(k));
    vec2 v=g-k-vec2(h(k+3.),h(k+7.));float d=length(v),x=d-age*.9;
    s+=v/max(d,.001)*sin(x*38.)*exp(-x*x*90.)*(1.-age)*(1.-age)*.16*step(h(k+11.),amt);}
-  // Expanding concentric bass-drop shockwave rings radiating outward from the glass pyramid base!
+  // Expanding concentric beat shockwave rings radiating outward from the glass pyramid base (every beat counts!)
   float shockGlow=0.;
   vec2 radialDir=p/max(rad,.001);
-  for(int i=0;i<3;i++){
+  for(int i=0;i<8;i++){
    float age=t-uShock[i].x;
    float str=uShock[i].y;
-   if(age>=0.&&age<2.4&&str>.01){
-    float front=1.75+age*11.5;
+   if(age>=0.&&age<2.5&&str>.01){
+    float front=1.55+age*(10.5+str*2.4);
     float dr=rad-front;
-    float env=exp(-dr*dr*0.95)*pow(max(0.,1.-age/2.4),1.4)*str;
-    // Physical radial crest normal warp + trailing ripple harmonic
-    s+=radialDir*(sin(dr*4.2)*0.48+sin(dr*8.5)*0.16)*env;
-    shockGlow+=exp(-dr*dr*2.6)*pow(max(0.,1.-age/2.4),1.25)*str;
+    float widthK=mix(1.55,0.85,str);
+    float env=exp(-dr*dr*widthK)*pow(max(0.,1.-age/2.5),1.32)*str;
+    // Physical radial crest normal warp + crisp trailing ripple harmonic
+    s+=radialDir*(sin(dr*4.6)*0.48+sin(dr*9.2)*0.18)*env;
+    shockGlow+=exp(-dr*dr*2.8)*pow(max(0.,1.-age/2.5),1.20)*str;
    }
+  }
+  // High-notes & guitar surface sizzle: fast capillary micro-ripples & electric effervescence!
+  float sizzleSpark=0.;
+  if(uSizzle>.01){
+   float nearFocus=exp(-rad*rad*0.0085);
+   float szAmp=uSizzle*(0.055+0.135*nearFocus);
+   vec2 sp1=p*11.5+vec2(t*14.0,-t*11.0);
+   vec2 sp2=p*19.0+vec2(-t*18.5,t*15.2);
+   vec2 sp3=p*29.0+vec2(t*23.0,t*19.5);
+   s+=vec2(sin(sp1.x+cos(sp1.y)),cos(sp1.y-sin(sp1.x)))*szAmp*0.95;
+   s+=vec2(cos(sp2.y+sp2.x*0.7),sin(sp2.x-sp2.y*0.8))*szAmp*0.65;
+   s+=vec2(sin(sp3.x-sp3.y),cos(sp3.x+sp3.y))*szAmp*0.38;
+   // Dancing high-frequency cellular micro-sparks (sizzling water effervescence!)
+   vec2 sg=p*6.2;
+   vec2 sc=floor(sg);
+   vec2 sf=fract(sg)-.5;
+   float cellPhase=fract(t*(3.4+uSizzle*4.2)+h(sc)*6.28);
+   float pop=sin(cellPhase*3.14159);
+   pop=pop*pop*pop;
+   float d2=dot(sf-(vec2(h(sc+1.7),h(sc+5.3))-.5)*0.55, sf-(vec2(h(sc+1.7),h(sc+5.3))-.5)*0.55);
+   float sparkA=exp(-d2*75.0)*pop*step(0.62-uSizzle*0.34, h(sc+floor(t*7.5)*0.13));
+   vec2 sg2=p*11.5+vec2(3.1,7.4);
+   vec2 sc2=floor(sg2);
+   vec2 sf2=fract(sg2)-.5;
+   float sparkB=exp(-dot(sf2,sf2)*95.0)*step(0.76-uSizzle*0.30, h(sc2+floor(t*12.0)*0.19));
+   sizzleSpark=(sparkA*1.15+sparkB*0.85)*uSizzle*(0.35+0.95*nearFocus)/(1.+dist*0.04);
   }
   s*=(1.+abs(gust)*2.2)/(1.+dist*.035);
   vec3 n=normalize(vec3(-s.x,1.,-s.y)),view=normalize(cameraPosition-w);
@@ -132,9 +168,14 @@ const water=new T.Reflector(new T.CircleGeometry(70,128),{textureWidth:1536,text
   vec3 sky=vec3(.02,.03,.045)+vec3(.3,.36,.5)*f;
   vec3 col=vec3(.002,.006,.01)+ref*min(1.,fr*2.+.22)+sky*fr*2.;
   // Subtle shimmering wavefront crest picking up reflected rainbow & storm light
-  col+=mix(vec3(.35,.55,.88),ref*1.65+vec3(.22),0.68)*shockGlow*0.36;
+  col+=mix(vec3(.35,.55,.88),ref*1.65+vec3(.22),0.68)*shockGlow*0.42;
+  // Electric sizzling water shimmer catching the prism rainbow + crisp silver highlights!
+  if(sizzleSpark>0.001){
+   vec3 sizzleCol=mix(vec3(.62,.84,1.0), ref*2.4+vec3(.38,.45,.58), 0.72);
+   col+=sizzleCol*sizzleSpark*0.95;
+  }
   float glint=pow(max(dot(reflect(-view,n),normalize(vec3(-.3,.25,-1.))),0.),60.);
-  col+=vec3(.5,.6,.75)*glint*(.12+f);
+  col+=vec3(.5,.6,.75)*glint*(.12+f+uSizzle*.32);
   gl_FragColor=vec4(mix(col,vec3(.012,.015,.02)+vec3(.1,.12,.18)*f,smoothstep(14.,50.,length(p))),1.);}`}});
 water.rotation.x=-Math.PI/2;water.position.y=H*.025;scene.add(water);
 
@@ -1380,9 +1421,21 @@ const _shakeUp = new T.Vector3();
 const _shakeFwd = new T.Vector3();
 
 let glassShimmer = 0.0;
+let targetWaterSizzle = 0.0;
+let smoothWaterSizzle = 0.0;
 window.triggerGlassShimmer = function(intensity) {
   const v = Math.min(1.0, Math.max(0.0, Number(intensity) || 0));
   glassShimmer = Math.min(1.0, Math.max(glassShimmer, v));
+};
+
+window.triggerWaterRipple = function(intensity) {
+  const v = Math.min(1.0, Math.max(0.0, Number(intensity) || 0));
+  if (v < 0.14) return;
+  emitShockwave(v, 95);
+};
+
+window.updateWaterSizzle = function(level) {
+  targetWaterSizzle = Math.min(1.0, Math.max(0.0, Number(level) || 0));
 };
 
 window.triggerBeatShake = function(intensity) {
@@ -1391,9 +1444,9 @@ window.triggerBeatShake = function(intensity) {
   shakeTrauma = Math.min(1.0, Math.max(shakeTrauma, v * 1.15));
   shakeKickZ = Math.min(1.0, shakeKickZ + v * 1.05);
   shakeSeed = Math.random() * 100.0;
-  // Radiate an expanding concentric shockwave ripple across the ocean water from the pyramid base!
-  if (v >= 0.26) {
-    emitShockwave(v);
+  // Also boost/emit shockwave on heavier drops
+  if (v >= 0.22) {
+    emitShockwave(Math.min(1.0, v * 1.12), 75);
   }
   // Heavy thuds also shake sliding water droplets noticeably downward!
   if (v > 0.22) {
@@ -1548,6 +1601,12 @@ function renderFrame(now) {
     R.setRenderTarget(prevTarget);
     R.setClearColor(prevClear, prevClearAlpha);
   }
+
+  // Smooth high-note/guitar water sizzle (snappy attack, liquid decay!)
+  const sizzleRate = targetWaterSizzle > smoothWaterSizzle ? 16.0 : 5.5;
+  smoothWaterSizzle += (targetWaterSizzle - smoothWaterSizzle) * Math.min(1.0, dt * sizzleRate);
+  if (targetWaterSizzle < 0.005 && smoothWaterSizzle < 0.005) smoothWaterSizzle = 0.0;
+  water.material.uniforms.uSizzle.value = smoothWaterSizzle;
 
   // Sync Liquid Glass shader uniforms
   glassShimmer = Math.max(0.0, glassShimmer - dt * 6.8);
