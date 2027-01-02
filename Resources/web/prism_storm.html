@@ -106,11 +106,13 @@ function halo(a,b,w,color,g,bandIdx=-1,isWhite=false){
   fragmentShader:`uniform vec3 c;uniform float g,t,uBeat,uSizzle,uTide,uFlash,uBand,uWhite;uniform vec3 uPulses[4];varying vec2 u;
   void main(){
    float y=(u.y-.5)*2.;
-   float base=(exp(-y*y*5.)-.0067);
+   // Smoothly feather BOTH ends along u.x so halo planes NEVER show a hard vertical rectangle cutoff at the prism entry or bend!
+   float endFade=smoothstep(0.0,0.09,u.x)*smoothstep(1.0,0.88,u.x);
+   float base=(exp(-y*y*5.)-.0067)*endFade;
    float dyn=1.0;
    if(uWhite>0.5){
     // Incoming white beam halo: traveling photon surge rushing toward prism entry (u.x: 0 -> 1)
-    float flow=0.92+0.12*sin(u.x*16.0-t*10.5);
+    float flow=0.94+0.09*sin(u.x*16.0-t*10.5);
     float pGlow=0.0;
     for(int i=0;i<4;i++){
      float age=t-uPulses[i].x;
@@ -120,13 +122,12 @@ function halo(a,b,w,color,g,bandIdx=-1,isWhite=false){
       pGlow+=exp(-pow((u.x-front)*4.8,2.0))*str*smoothstep(0.45,0.16,age);
      }
     }
-    float impact=exp(-pow((1.0-u.x)*7.5,2.0))*(0.25+uBeat*0.75+uSizzle*0.45);
-    dyn=flow*(0.92+uBeat*0.35+uTide*0.20)+pGlow*0.95+impact*0.55+uFlash*0.35;
+    dyn=flow*(0.92+uBeat*0.26+uTide*0.14)+pGlow*0.62+uFlash*0.24;
    }else{
     // Outgoing rainbow halo: frequency-mapped breath + dispersed light waves shooting outward!
     float bn=clamp(uBand/6.0,0.0,1.0);
-    float freqReact=mix(uBeat*0.42+uTide*0.28, uSizzle*0.55+uBeat*0.22, bn);
-    float stream=0.92+0.10*sin(u.x*14.0-t*(6.2+bn*3.4)+uBand*0.9);
+    float freqReact=mix(uBeat*0.32+uTide*0.20, uSizzle*0.40+uBeat*0.16, bn);
+    float stream=0.94+0.08*sin(u.x*14.0-t*(6.2+bn*3.4)+uBand*0.9);
     float pGlow=0.0;
     for(int i=0;i<4;i++){
      float age=t-uPulses[i].x-(0.16+bn*0.065);
@@ -136,9 +137,9 @@ function halo(a,b,w,color,g,bandIdx=-1,isWhite=false){
       pGlow+=exp(-pow((u.x-front)*4.2,2.0))*str*(1.0-age/0.95);
      }
     }
-    dyn=stream*(0.90+freqReact)+pGlow*0.78+uFlash*0.28;
+    dyn=stream*(0.92+freqReact)+pGlow*0.52+uFlash*0.20;
    }
-   gl_FragColor=vec4(c,base*g*clamp(dyn,0.65,2.15));
+   gl_FragColor=vec4(c,base*g*clamp(dyn,0.72,1.55));
   }`
  }));
  m.position.copy(a).addScaledVector(d,.5);m.rotation.z=Math.atan2(d.y,d.x);m.renderOrder=2;scene.add(m);return m;
@@ -213,15 +214,15 @@ function rainbow(){bands.forEach(m=>{scene.remove(m);m.geometry.dispose();if(m.m
    dynPoly([a,b,e,a,e,d],[0.14,1.0,1.0,0.14,1.0,0.14],c,.95,1,k,false)
   );
   const m=a.clone().lerp(d,.5),f=b.clone().lerp(e,.5);
-  bands.push(halo(P,m,.24,c,.12,k,false),halo(m,f,k==0||k==6?.62:.32,c,.16,k,false))})}
+  bands.push(halo(P,m,.20,c,.10,k,false),halo(m,f,k==0||k==6?.54:.28,c,.13,k,false))})}
 rainbow();
 let beam=[];
 function whiteBeam(){beam.forEach(m=>{scene.remove(m);m.geometry.dispose();if(m.material)m.material.dispose()});
- const g=cine?15*Math.PI/180:a0,d=V(Math.cos(g),Math.sin(g)),perp=V(-d.y,d.x).multiplyScalar(.012),s=P.clone().addScaledVector(d,-12);
+ const g=cine?15*Math.PI/180:a0,d=V(Math.cos(g),Math.sin(g)),perp=V(-d.y,d.x).multiplyScalar(.011),s=P.clone().addScaledVector(d,-12);
  beam=[
   dynPoly([s.clone().sub(perp),P.clone().sub(perp),P.clone().add(perp),s.clone().sub(perp),P.clone().add(perp),s.clone().add(perp)],[0,1,1,0,1,0],0xf4f6ff,1,2,-1,true),
-  halo(s,P,.16,0xffffff,.54,-1,true),
-  halo(s,P,.56,0xbfd4ff,.17,-1,true)
+  halo(s,P,.14,0xffffff,.46,-1,true),
+  halo(s,P,.46,0xbfd4ff,.14,-1,true)
  ]}
 whiteBeam();
 
@@ -317,56 +318,19 @@ const water=new T.Reflector(new T.PlaneGeometry(140,140,160,160),{textureWidth:1
  }`,
  fragmentShader:`uniform sampler2D tDiffuse;uniform float t,f,amt,gust,uSizzle,uTide;uniform vec3 uShock[8];uniform vec4 uVortex[2];varying vec4 r;varying vec3 w;varying float vWaveH;varying float vTideCrest;
  float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);}
- float vnoise(vec2 p){vec2 i=floor(p),k=fract(p);vec2 u=k*k*(3.-2.*k);
-  return mix(mix(h(i),h(i+vec2(1.,0.)),u.x),mix(h(i+vec2(0.,1.)),h(i+vec2(1.,1.)),u.x),u.y);}
- // Classic realistic ridged ocean wave octave (sharp wind-blown crests & dark liquid troughs!)
- float seaOctave(vec2 uv,float choppy){
-  uv+=vnoise(uv)*1.35;
-  vec2 wv=1.0-abs(sin(uv));
-  vec2 swv=abs(cos(uv));
-  wv=mix(wv,swv,wv);
-  return pow(1.0-pow(wv.x*wv.y,0.65),choppy);
- }
- float oceanHeight(vec2 p,float time,float choppy,float tideLvl,float sizzleLvl){
-  float freq=0.42;
-  float amp=0.34+tideLvl*0.42;
-  float height=0.0;
-  mat2 rot=mat2(1.6,1.2,-1.2,1.6);
-  vec2 q=p;
-  // 4 octaves of realistic choppy ocean waves (broad tides -> medium wind waves -> crisp water facets!)
-  for(int i=0;i<4;i++){
-   float speed=(1.05+float(i)*0.32)*(1.0+sizzleLvl*0.35);
-   float d=seaOctave((q+vec2(time*speed,-time*speed*0.62))*freq, choppy);
-   d+=seaOctave((q-vec2(time*speed*0.75,time*speed*0.92))*freq, choppy);
-   height+=d*amp;
-   q=rot*q;
-   freq*=1.82;
-   amp*=(0.24+sizzleLvl*0.05);
-   choppy=mix(choppy,1.0,0.28);
-  }
-  return height;
- }
  void main(){vec2 p=w.xz,s=vec2(0.);float dist=length(cameraPosition-w),rad=length(p);
-  float tideLvl=clamp(0.32+uTide*0.68,0.0,1.0);
-  float choppy=1.95+uTide*0.85+uSizzle*0.65+abs(gust)*0.85;
-  // 1. Realistic multi-octave stormy ocean surface normals via finite differences (authentic choppy dark sea!)
-  float eps=0.14+dist*0.0032;
-  float hC=oceanHeight(p,t,choppy,tideLvl,uSizzle);
-  float hX=oceanHeight(p+vec2(eps,0.0),t,choppy,tideLvl,uSizzle);
-  float hZ=oceanHeight(p+vec2(0.0,eps),t,choppy,tideLvl,uSizzle);
-  vec2 seaGrad=vec2(hX-hC,hZ-hC)/eps;
-  s+=seaGrad*(0.36+uTide*0.18+uSizzle*0.14);
+  // 1. Silky-smooth glossy liquid ocean surface waves (clean dark glass-water texture!)
+  float q=1.55,amp=.046,ang=.3;
+  for(int i=0;i<6;i++){vec2 d=vec2(cos(ang),sin(ang));s+=d*amp*cos(dot(d,p)*q+t*sqrt(q*4.)+2.*h(vec2(float(i))));q*=1.52;amp*=.78;ang+=2.4;}
 
-  // 2. Broad rolling directional tidal wave fronts (clearly visible sweeping across the sea!)
+  // 2. Smooth rolling 3D tidal swell normals (matching the physical 3D displaced tides in vertex shader!)
   float ph1=dot(vec2(0.86,0.51),p)*0.34 - t*1.15;
   float ph2=dot(vec2(-0.48,0.88),p)*0.52 - t*1.48 + 1.3;
   float ph3=dot(vec2(0.95,-0.31),p)*0.24 - t*0.82 + 2.6;
-  float tideScale=(0.24+uTide*0.48)/(1.+dist*0.018);
-  s+=vec2(0.86,0.51)*cos(ph1)*tideScale*0.95 + vec2(-0.48,0.88)*cos(ph2)*tideScale*0.65 + vec2(0.95,-0.31)*cos(ph3)*tideScale*0.55;
-  // Organic foam & moonlit spray along the tallest rolling tidal crests!
-  float crestRidge=pow(max(0.,sin(ph1)*0.58+sin(ph2)*0.42),2.4);
-  float foamNoise=vnoise(p*1.65+vec2(t*0.55,-t*0.35))*0.65+vnoise(p*4.4-vec2(t*1.1,t*0.7))*0.35;
-  float tideFoam=smoothstep(0.38,0.86,crestRidge*(0.55+uTide*0.85)*foamNoise*(0.65+hC*0.55))/(1.+dist*0.032);
+  float baseMask=smoothstep(2.05,4.1,rad);
+  float tideScale=(0.14+uTide*0.26)*baseMask/(1.+dist*0.022);
+  s+=vec2(0.86,0.51)*cos(ph1)*tideScale*0.90 + vec2(-0.48,0.88)*cos(ph2)*tideScale*0.60 + vec2(0.95,-0.31)*cos(ph3)*tideScale*0.50;
+  float tideSheen=pow(max(0.,sin(ph1)*0.58+sin(ph2)*0.42),2.8)*(0.25+uTide*0.75)*baseMask/(1.+dist*0.032);
 
   // 3. Rain splash ripples (scaled by adaptive storm amount)
   vec2 g=p*2.2,c=floor(g);
@@ -385,15 +349,15 @@ const water=new T.Reflector(new T.PlaneGeometry(140,140,160,160),{textureWidth:1
     float dr=rad-front;
     float widthK=mix(1.45,0.82,str);
     float env=exp(-dr*dr*widthK)*pow(max(0.,1.-age/2.5),1.28)*str;
-    s+=radialDir*(sin(dr*4.5)*0.56+sin(dr*9.0)*0.22)*env;
+    s+=radialDir*(sin(dr*4.5)*0.52+sin(dr*9.0)*0.20)*env;
     shockGlow+=exp(-dr*dr*2.5)*pow(max(0.,1.-age/2.5),1.18)*str;
    }
   }
 
-  // 5. High-notes & guitar smooth wind-rippled wavelets riding over the ocean swells
+  // 5. High-notes & guitar smooth little capillary wavelets gliding smoothly across the water
   if(uSizzle>.005){
    float nearFocus=0.35+0.65*exp(-rad*rad*0.005);
-   float szAmp=uSizzle*0.085*nearFocus;
+   float szAmp=uSizzle*0.072*nearFocus;
    float wq=4.4, wa=szAmp, wang=0.65;
    for(int i=0;i<3;i++){
     vec2 wd=vec2(cos(wang),sin(wang));
@@ -405,7 +369,7 @@ const water=new T.Reflector(new T.PlaneGeometry(140,140,160,160),{textureWidth:1
    }
   }
 
-  // 6. Swirling Sea Cyclone / Whirlpool Holes (triggered on soaring high-pitch vocal climaxes!)
+  // 6. Swirling 3D Sea Cyclone / Whirlpool Holes (triggered on soaring high-pitch vocal climaxes!)
   float vortexHole=0.;
   float vortexRim=0.;
   vec2 vortexUVWarp=vec2(0.);
@@ -439,36 +403,31 @@ const water=new T.Reflector(new T.PlaneGeometry(140,140,160,160),{textureWidth:1
    }
   }
 
-  s*=(1.+abs(gust)*1.4)/(1.+dist*.028);
+  s*=(1.+abs(gust)*1.8)/(1.+dist*.032);
   vec3 n=normalize(vec3(-s.x,1.,-s.y)),view=normalize(cameraPosition-w);
   float fr=.04+.96*pow(1.-max(dot(n,view),0.),5.);
-  // Softly compress UV displacement on extreme wave creases so rainbow reflections shimmer realistically without contour aliasing!
-  vec2 sSoft=s/(1.0+length(s)*0.95);
-  vec2 uv=r.xy/r.w+sSoft*vec2(.095,.21)+vortexUVWarp;
-  vec3 ref=vec3(0.);for(int i=-2;i<=2;i++)ref+=texture2D(tDiffuse,uv+vec2(0.,float(i)*.0045)).rgb*.2;
+  vec2 uv=r.xy/r.w+s*vec2(.11,.26)+vortexUVWarp;
+  vec3 ref=vec3(0.);for(int i=-2;i<=2;i++)ref+=texture2D(tDiffuse,uv+vec2(0.,float(i)*.004)).rgb*.2;
 
-  // Deep realistic ocean shading: dark abyssal troughs vs subtle cool teal-slate subsurface scatter on wave peaks!
-  vec3 deepWater=vec3(0.002,0.007,0.013);
-  vec3 crestScatter=vec3(0.016,0.036,0.056)*(0.35+uTide*0.75+f*0.85);
-  float scatterAmt=clamp((vWaveH*1.6+hC*0.28)*0.55,0.0,1.0);
-  vec3 waterBody=mix(deepWater,crestScatter,scatterAmt);
-  vec3 sky=vec3(.022,.034,.052)+vec3(.30,.36,.52)*f;
-  // Subtle directional moonlight lighting across real ocean wave facets so tides & swells read in 3D relief!
-  vec3 moonDir=normalize(vec3(-0.45,0.34,-0.82));
-  float diff=pow(max(dot(n,moonDir),0.0),3.2);
-  vec3 col=waterBody + ref*min(1.05,fr*2.05+.22) + sky*fr*1.85 + vec3(0.08,0.12,0.18)*diff*(0.55+uTide*0.75+f*1.4);
+  // Smooth glossy deep-sea body with subtle 3D tidal swell shading (zero rough foam noise!)
+  vec3 deepWater=vec3(0.002,0.006,0.011);
+  vec3 swellTint=vec3(0.012,0.026,0.044)*(0.35+uTide*0.65+f*0.75);
+  vec3 waterBody=mix(deepWater,swellTint,clamp(vWaveH*1.4+0.25,0.0,1.0));
+  vec3 sky=vec3(.02,.03,.046)+vec3(.30,.36,.50)*f;
+  vec3 moonDir=normalize(vec3(-0.35,0.28,-0.90));
+  float diff=pow(max(dot(n,moonDir),0.0),3.8);
+  vec3 col=waterBody + ref*min(1.0,fr*2.0+.22) + sky*fr*1.9 + vec3(0.06,0.09,0.14)*diff*(0.45+uTide*0.65+f*1.2);
 
-  // Moonlit/prism sea-foam lace along tall rolling tidal wave crests!
-  vec3 foamTint=mix(vec3(0.45,0.58,0.74), ref*1.45+vec3(0.26,0.34,0.44), 0.55);
-  col+=foamTint*tideFoam*(0.42+f*0.55);
+  // Smooth moonlit/rainbow sheen along rolling 3D tidal crests (liquid, no grainy texture!)
+  col+=mix(vec3(.24,.38,.58),ref*1.45+vec3(.14),0.65)*tideSheen*0.32;
   // Expanding beat shockwave crest sheen
-  col+=mix(vec3(.38,.58,.90),ref*1.68+vec3(.22),0.68)*shockGlow*0.44;
+  col+=mix(vec3(.38,.58,.90),ref*1.68+vec3(.22),0.68)*shockGlow*0.42;
   // Cyclone spiral wall sheen + deep abyssal whirlpool cavity
   col+=mix(vec3(.42,.66,.95),ref*1.90+vec3(.22),0.65)*vortexRim*0.82;
   col=mix(col, vec3(0.001,0.002,0.005), vortexHole);
 
-  float glint=pow(max(dot(reflect(-view,n),moonDir),0.),55.);
-  col+=vec3(.55,.68,.84)*glint*(.18+f+uSizzle*.20+uTide*.22)*(1.0-vortexHole);
+  float glint=pow(max(dot(reflect(-view,n),moonDir),0.),60.);
+  col+=vec3(.5,.62,.78)*glint*(.14+f+uSizzle*.16+uTide*.14)*(1.0-vortexHole);
   gl_FragColor=vec4(mix(col,vec3(.012,.015,.02)+vec3(.1,.12,.18)*f,smoothstep(16.,54.,length(p))),1.);}`}});
 water.rotation.x=-Math.PI/2;water.position.y=H*.025;scene.add(water);
 
