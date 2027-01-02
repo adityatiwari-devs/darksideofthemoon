@@ -118,6 +118,7 @@ final class AudioBeatDetector: NSObject {
     private var tapID: AudioObjectID = kAudioObjectUnknown
     private var aggregateDeviceID: AudioObjectID = kAudioObjectUnknown
     private var ioProcID: AudioDeviceIOProcID?
+    private var routeListenerRegistered = false
     private let audioQueue = DispatchQueue(label: "com.livevideowallpaper.coreaudio", qos: .utility)
     private var isRunning = false
     private var wantRunning = false
@@ -278,7 +279,30 @@ final class AudioBeatDetector: NSObject {
         }
 
         writeAudioLog("CoreAudio Process Tap ACTIVE (audio-only, zero Screen Recording required!)")
+        registerRouteChangeListenerIfNeeded()
         notifyStatus(true, "Active ✓ (Audio-Only Tap)")
+    }
+
+    private func registerRouteChangeListenerIfNeeded() {
+        guard !routeListenerRegistered else { return }
+        routeListenerRegistered = true
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, audioQueue) { [weak self] _, _ in
+            guard let self = self, self.wantRunning else { return }
+            self.writeAudioLog("Audio output device changed -> reconnecting CoreAudio Tap")
+            self.teardownCoreAudioTapOnQueue()
+            self.audioQueue.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                guard let self = self, self.wantRunning, !self.isRunning else { return }
+                self.isRunning = true
+                if #available(macOS 14.2, *) {
+                    self.startCoreAudioTap()
+                }
+            }
+        }
     }
 
     private func teardownCoreAudioTapOnQueue() {
@@ -397,18 +421,18 @@ final class AudioBeatDetector: NSObject {
         }
         waterAvgEnergy = waterAvgEnergy * 0.86 + combinedRMS * 0.14
 
-        // 1. Selective punchy beats -> damped 3D camera & lyric shake (kept calm so lyrics stay easy to read!)
-        let dropThreshold = max(avgEnergy * 1.78, 0.068)
-        if combinedRMS > dropThreshold && (now - lastBeatTime) > 0.46 {
+        // 1. Punchy musical kicks & bass drops -> damped 3D camera & lyric shake (responsive at normal volume, calm cooldown so lyrics stay crisp!)
+        let dropThreshold = max(avgEnergy * 1.48, 0.036)
+        if combinedRMS > dropThreshold && (now - lastBeatTime) > 0.36 {
             lastBeatTime = now
-            let spikeRatio = (combinedRMS - avgEnergy) / max(avgEnergy, 0.032)
-            let loudnessScale = min(max((combinedRMS - 0.055) / 0.18, 0.0), 1.0)
-            let raw = min(max(spikeRatio * 0.52 * loudnessScale, 0.0), 1.0)
-            let intensity = CGFloat(min(1.0, pow(raw, 1.65) * 0.82))
-            if intensity >= 0.18 {
+            let spikeRatio = (combinedRMS - avgEnergy) / max(avgEnergy, 0.022)
+            let loudnessScale = min(max((combinedRMS - 0.024) / 0.12, 0.28), 1.0)
+            let raw = min(max(spikeRatio * 0.68 * loudnessScale, 0.0), 1.0)
+            let intensity = CGFloat(min(1.0, pow(raw, 1.15) * 0.95))
+            if intensity >= 0.16 {
                 recentBeatActivity = min(1.0, recentBeatActivity + Float(intensity) * 0.42)
                 beatsFiredCount += 1
-                if beatsFiredCount <= 5 || beatsFiredCount % 30 == 0 {
+                if beatsFiredCount <= 5 || beatsFiredCount % 25 == 0 {
                     writeAudioLog(String(format: "BEAT #%d intensity=%.2f storm=%.2f bass=%.4f punch=%.4f", beatsFiredCount, intensity, smoothStormLevel, slowBassAvg, slowPunchAvg))
                 }
                 DispatchQueue.main.async { [weak self] in
