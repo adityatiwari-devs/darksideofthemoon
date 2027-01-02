@@ -446,12 +446,13 @@ final class AudioBeatDetector: NSObject {
             }
         }
 
-        // 1c. Rolling Ocean Tides -> slow majestic sea swells during rich musical builds & choruses! (~6 Hz)
-        let bodyEnergy = min(max((slowBassAvg * 1.1 + slowPunchAvg * 0.85 - 0.024) / 0.12, 0.0), 1.0)
-        let rawTide: Float = avgEnergy < 0.010 ? 0.0 : pow(bodyEnergy, 1.15)
-        smoothTide = smoothTide * 0.96 + rawTide * 0.04
+        // 1c. Rolling Ocean Tides -> responsive deep-sea swells during musical grooves, builds & choruses! (~10 Hz)
+        let fastBody = min(max((bassRMS * 1.15 + punchRMS * 0.85 - 0.014) / 0.095, 0.0), 1.0)
+        let slowBody = min(max((slowBassAvg * 1.2 + slowPunchAvg * 0.9 - 0.016) / 0.085, 0.0), 1.0)
+        let rawTide: Float = avgEnergy < 0.008 ? 0.0 : pow(max(fastBody * 0.55 + slowBody * 0.45, slowBody), 0.92)
+        smoothTide = smoothTide * 0.88 + rawTide * 0.12
         if smoothTide < 0.01 { smoothTide = 0.0 }
-        if (now - lastTideEmitTime) > 0.16 && (abs(smoothTide - lastEmittedTide) > 0.015 || (smoothTide == 0.0 && lastEmittedTide > 0.0)) {
+        if (now - lastTideEmitTime) > 0.10 && (abs(smoothTide - lastEmittedTide) > 0.012 || (smoothTide == 0.0 && lastEmittedTide > 0.0)) {
             lastTideEmitTime = now
             lastEmittedTide = smoothTide
             let td = CGFloat(smoothTide)
